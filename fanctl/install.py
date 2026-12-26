@@ -365,7 +365,7 @@ class Installation:
                 self.link("previous", before)
                 return
             if before is None:
-                raise Failed(f"{self.title(target)} is installed but does not work yet: {problem}. "
+                raise Failed(f"{self.title(target)} is installed but does not work yet: {problem.rstrip('.')}. "
                              f"See: journalctl -u {CORE} -u {WEB} -n 50")
             warn(f"{self.title(target)} does not work: {problem}")
             say(f"returning to {self.title(before)}")
@@ -376,7 +376,7 @@ class Installation:
             except (Failed, OSError) as exc:
                 again = str(exc)
         if again:
-            raise Failed(f"{self.title(before)} was put back but does not work either: {again}. "
+            raise Failed(f"{self.title(before)} was put back but does not work either: {again.rstrip('.')}. "
                          "The fans stay at a safe speed. See: journalctl -n 100")
         raise Failed(f"{self.title(before)} is at work again. The reason: {problem.rstrip('.')}. "
                      f"See: journalctl -u {CORE} -u {WEB} -n 100")

@@ -16,7 +16,7 @@ import sys
 import time
 
 COMMANDS = ("systemctl", "getent", "useradd", "userdel", "modprobe")
-PLACES = ("/opt/", "/etc/", "/var/lib/", "/run/")
+PLACES = ("/opt/corsair-fanctl", "/etc/", "/var/lib/", "/run/")
 
 
 def make_commands(folder: str) -> str:
