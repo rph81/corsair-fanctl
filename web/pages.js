@@ -105,7 +105,11 @@ export function limits() {
   const mail = button('', () => set('alarms', 'email', !chosen('alarms', 'email')), { 'data-do': 'mail' });
   const test = button('Send a test', async () => { if (await command('/api/alarms/test', {})) toast('A test message is on its way.'); });
   const waiting = h('small', { class: 'ca' });
-  const node = h('div', { class: 'pg lims' }, h('div', { class: 'hx' }, h('p', { class: 'sub' }, 'From the first mark you get a message. From the second one every fan that follows the sensor runs at full speed.'), h('span', { class: 'sp' }), undo, keep),
+  const node = h('div', { class: 'pg lims' }, h('div', { class: 'hx' }, h('p', { class: 'sub' }, 'Drag a circle to move a limit, then save.'), h('span', { class: 'sp' }), undo, keep),
+    h('ul', { class: 'pn lgd', 'aria-label': 'Legend' },
+      h('li', null, h('i', { class: 'now' }), h('span', null, h('b', null, 'Bar'), 'The temperature now. Its colour goes from green to red with the heat, as on the dials.')),
+      h('li', null, h('i', { class: 'ring warn' }), h('span', null, h('b', null, 'Message at'), 'You are told: on this page at once, by e-mail if it lasts a minute. The fans follow their curves.')),
+      h('li', null, h('i', { class: 'ring full' }), h('span', null, h('b', null, 'Full speed at'), 'The fans act: all that follow this sensor run at 100 %, until it is 3° cooler.'))),
     place, h('section', { class: 'pn lm' }, h('div', null, h('h2', null, 'Stopped fan'), h('small', null, 'Only for fans with a speed signal')), h('div', { class: 'chs' }, h('small', null, 'Alarm after'), seconds.node)),
     h('section', { class: 'pn lm' }, h('div', null, h('h2', null, 'Alerts go to'), h('small', null, 'One message when it starts, one when it ends')), h('div', { class: 'chs' }, mail, test, waiting, h('small', { class: 'wrap' }, 'Home Assistant reads the alarms of this program by itself.'))));
 
