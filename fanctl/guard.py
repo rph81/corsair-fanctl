@@ -65,7 +65,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-GUARD_VERSION = "1.1"
+GUARD_VERSION = "1.2"
 
 LOG = logging.getLogger("guard")
 
@@ -344,12 +344,20 @@ class Sessions:
             self._save()
         return token
 
-    def valid(self, token: str, listed: Iterable[str]) -> bool:
-        """True while the key this session was opened with is still accepted."""
+    def until(self, token: str, listed: Iterable[str]) -> float | None:
+        """When the session ends, or None if it is not (or no longer) valid.
+
+        It is valid only while the key it was opened with is still accepted.
+        """
         # The lookup is by digest, so its timing says nothing about a token.
         with self._lock:
             item = self._items.get(self._digest(token))
-        return bool(item and item["until"] > self._clock() and item["key"] in set(listed))
+        if item and item["until"] > self._clock() and item["key"] in set(listed):
+            return item["until"]
+        return None
+
+    def valid(self, token: str, listed: Iterable[str]) -> bool:
+        return self.until(token, listed) is not None
 
     def close(self, token: str) -> None:
         with self._lock:
@@ -458,6 +466,11 @@ class Access:
             return True
         token = self._cookie_value(headers)
         return bool(token) and self.sessions.valid(token, map(self._key_id, self._hashes()))
+
+    def until(self, headers) -> float | None:
+        """When this browser has to unlock again; None without a session."""
+        token = self._cookie_value(headers)
+        return self.sessions.until(token, map(self._key_id, self._hashes())) if token else None
 
     def unlock(self, key, address: str, remember: bool) -> dict:
         """Exchange the key for a cookie. Returns the headers to send."""

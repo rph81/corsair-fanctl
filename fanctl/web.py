@@ -144,7 +144,8 @@ class Handler(GuardedHandler):
             state["storage"] = storage
         state["config"] = dict(state["config"], http=self.program.http_settings())
         state["nics"] = self.program.nics()
-        state["auth"] = {"key_set": self.guard.access.has_key(), "unlocked": unlocked}
+        state["auth"] = {"key_set": self.guard.access.has_key(), "unlocked": unlocked,
+                         "until": self.guard.access.until(request.headers) if unlocked else None}
         if self.program.web.problem and not state["warning"]:
             state["warning"] = self.program.web.problem
         self.send_json(state)

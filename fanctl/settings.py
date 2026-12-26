@@ -118,6 +118,13 @@ class SettingsFile:
     def exists(self) -> bool:
         return os.path.exists(self.path) or os.path.exists(self.backup)
 
+    def saved_at(self) -> float | None:
+        """When the settings were last stored, for people to read."""
+        try:
+            return round(os.stat(self.path, follow_symlinks=False).st_mtime, 1)
+        except OSError:
+            return None
+
     def load(self) -> tuple[dict | None, str | None]:
         """(content or None, what was wrong or None)."""
         name = os.path.basename(self.path)

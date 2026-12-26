@@ -3,157 +3,239 @@
  *     node tools/pagetest.mjs [folder for pictures]
  *
  * Needs Node 22 or newer and Chrome or Chromium; no packages. PORT selects the
- * port (8396), PYTHON the interpreter. `tools/selftest.py` runs it as well. */
+ * port (8396; the next one is used as well), PYTHON the interpreter.
+ * `tools/selftest.py` runs it as well. */
 import { spawn, execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findChrome, launch, pause } from './browser.mjs';
+import { findChrome, launch, pause, LAYOUT, TOUCH } from './browser.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const PYTHON = process.env.PYTHON || 'python3', PORT = process.env.PORT || '8396';
-const PICTURES = process.argv[2];
+const HERE = dirname(fileURLToPath(import.meta.url)), devsim = join(HERE, 'devsim.py');
+const PYTHON = process.env.PYTHON || 'python3', PORT = Number(process.env.PORT || 8396), PICTURES = process.argv[2];
+const PAGES = ['fans', 'history', 'sensors', 'limits', 'settings'];
+if (PICTURES) mkdirSync(PICTURES, { recursive: true });
 let failures = 0;
 function check(name, actual = true, expected = true) {
   const good = JSON.stringify(actual) === JSON.stringify(expected);
   if (!good) failures += 1;
   console.log(good ? `  ok   ${name}` : `  FAIL ${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
-
 if (!findChrome()) { console.log('  skip no Chrome or Chromium on this computer'); process.exit(process.env.CI ? 1 : 0); }
 
-const devsim = join(HERE, 'devsim.py');
-const server = spawn(PYTHON, [devsim, '--port', PORT, '--steady', '--step', '0.3', '--quiet-seconds', '0', '--log-level', 'error'], { stdio: ['ignore', 'pipe', 'inherit'] });
-let words = '';
-server.stdout.on('data', (part) => { words += part; });
-const said = async (name) => {
-  for (let i = 0; i < 150; i++) { const m = words.match(new RegExp(`^${name}: +(.+)$`, 'm')); if (m) return m[1]; await pause(100); }
-  throw new Error('the simulation did not start');
-};
-const fault = (...options) => execFileSync(PYTHON, [devsim, '--at', folder, ...options]);
-let browser, folder;
-
-/** What the server has, read without the page's own code. */
-const saved = (page) => page.run("fetch('/api/config').then(r=>r.json())");
-/** A change by somebody else, made past the page. */
-const elsewhere = (page, changes) => page.run(`(async()=>{const now=await (await fetch('/api/config')).json();
-  const r=await fetch('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...${JSON.stringify(changes)},revision:now.revision})});return r.status})()`);
-const wide = (page) => page.run('document.documentElement.scrollWidth - innerWidth');
-const shown = (id) => `document.getElementById('${id}').open`;
-const picture = (page, name) => PICTURES && page.shot(join(PICTURES, `${name}.jpg`));
-
-try {
-  folder = await said('folder');
-  const key = await said('key'), url = await said('page');
+const started = [];
+/** A simulated computer of its own, so that the parts below can run at the same time. */
+async function simulate(port) {
+  const program = spawn(PYTHON, [devsim, '--port', String(port), '--steady', '--step', '0.3', '--quiet-seconds', '0', '--log-level', 'error'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  started.push(program);
+  let words = '';
+  program.stdout.on('data', (part) => { words += part; });
+  const said = async (name) => {
+    for (let i = 0; i < 200; i++) { const m = words.match(new RegExp(`^${name}: +(.+)$`, 'm')); if (m) return m[1]; await pause(100); }
+    throw new Error('the simulation did not start');
+  };
+  const folder = await said('folder'), key = await said('key'), url = await said('page');
   for (let i = 0; i < 100; i++) { if (await fetch(url).then((r) => r.ok).catch(() => false)) break; await pause(100); }
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
+  const saved = () => fetch(`${url}api/config`).then((r) => r.json());
+  return {
+    key, url, saved,
+    state: () => fetch(`${url}api/state`).then((r) => r.json()),
+    fault: (...options) => execFileSync(PYTHON, [devsim, '--at', folder, ...options]),
+    /** A change by somebody else, made past the page. */
+    elsewhere: async (changes) => (await fetch(`${url}api/config`, { method: 'PUT', headers, body: JSON.stringify({ ...changes, revision: (await saved()).revision }) })).status,
+  };
+}
+const until = async (test, what, limit = 9000) => {
+  for (const end = Date.now() + limit; Date.now() < end; await pause(80)) if (await test()) return;
+  throw new Error(`waited in vain for ${what}`);
+};
+/** What every part needs of a page. */
+async function visit(browser, sim, options) {
+  const page = await browser.page(options);
+  await page.open(sim.url);
+  await page.until("document.querySelectorAll('.fi').length === 5 && document.querySelectorAll('.dk').length === 4", 'the fans and the drives');
+  return Object.assign(page, {
+    go: async (name) => { await page.run(`location.hash = '${name}'`); await page.until(`document.querySelector('#menu .cur').dataset.page === '${name}' && document.querySelector('main .pg')`, name); await pause(150); },
+    count: (selector) => page.run(`document.querySelectorAll(${JSON.stringify(selector)}).length`),
+    text: (selector) => page.run(`document.querySelector(${JSON.stringify(selector)})?.innerText || ''`),
+    /** Press the button with these words. */
+    press: async (words, within = 'body') => {
+      await page.run(`(()=>{for(const b of document.querySelectorAll('[data-test]'))delete b.dataset.test;
+        const b=[...document.querySelector(${JSON.stringify(within)}).querySelectorAll('button')].find(b=>b.getClientRects().length&&b.innerText.trim()===${JSON.stringify(words)});if(!b)throw new Error('no button ${words}');b.dataset.test=1})()`);
+      await page.click('[data-test]');
+    },
+    fill: async (selector, words) => { await page.run(`(()=>{const i=document.querySelector(${JSON.stringify(selector)});i.focus();i.select()})()`); await page.type(words); await page.run('document.activeElement.blur()'); },
+    fits: async (name) => {
+      check(`${name}: nothing is wider than the screen`, await page.run('document.documentElement.scrollWidth - innerWidth') <= 0);
+      check(`${name}: nothing is cut off`, await page.run(LAYOUT), []);
+    },
+    picture: (name) => PICTURES && page.shot(join(PICTURES, `${name}.jpg`)),
+    // Refusals that a part provokes are logged by the browser as well.
+    wrong: () => page.problems.filter((text) => !/40[139]/.test(text)),
+  });
+}
+const DIALOG = "document.querySelector('dialog[open]')?.getAttribute('aria-label') || ''";
+const asks = (page, label) => page.until(`(${DIALOG}) === ${JSON.stringify(label)}`, `the window “${label}”`);
+const closed = (page) => page.until("!document.querySelector('dialog[open]')", 'the window to close');
+const rename = async (page, name) => {
+  await page.click('[data-do=more]'); await asks(page, 'More settings');
+  await page.fill('dialog [name=name]', name); await page.press('Done', 'dialog'); await closed(page);
+};
+const enter = async (page, key) => { await asks(page, 'Unlock changes'); await page.fill('dialog input', key); await page.press('Unlock', 'dialog'); };
+
+/* ---- every page fits, on a phone and on a computer; faults are visible ---- */
+async function looks(browser, sim) {
+  const phone = await visit(browser, sim, { width: 390, height: 844, touch: true }), wide = await visit(browser, sim, { width: 1280, height: 850, dark: true });
+  for (const name of PAGES) {
+    await Promise.all([phone.go(name), wide.go(name)]);
+    for (const width of [360, 390]) { await phone.size(width, 844); await pause(120); await phone.fits(`${name}, ${width} pixels`); }
+    check(`${name}: everything can be pressed with a finger`, await phone.run(TOUCH), []);
+    for (const width of [768, 1024, 1280]) { await wide.size(width, 850); await pause(120); await wide.fits(`${name}, ${width} pixels`); }
+    await phone.picture(`phone-${name}`); await wide.picture(`wide-${name}`);
+  }
+  check('on a phone the menu is at the bottom', await phone.run("document.getElementById('menu').getBoundingClientRect().top > innerHeight - 90"));
+  await phone.go('fans'); await wide.go('fans');
+  const points = '.crs .pt', before = await phone.count(points);
+  await phone.press('Add point');
+  check('a point is added with a button', await phone.count(points), before + 1);
+  check('the new point is selected', await phone.count('.crs .pt.cur'), 1);
+  await phone.press('Remove point');
+  check('a point is removed with a button', await phone.count(points), before);
+  check('without a selected point there is nothing to remove', await phone.run("[...document.querySelectorAll('.pts button')].pop().disabled"));
+  for (const [selector, label] of [['[data-do=more]', 'More settings'], ['[data-do=sensors]', 'Sensors'], ['.dk', 'Drive 1'], ['#lock', 'Unlock changes']]) {
+    await phone.click(selector); await asks(phone, label);
+    check(`the window “${label}” fits on a phone`, await phone.run("(()=>{const d=document.querySelector('dialog[open]'),r=d.getBoundingClientRect();return [r.left>=0,r.right<=innerWidth,r.bottom<=innerHeight,d.scrollWidth<=d.clientWidth,/null|undefined|NaN/.test(d.innerText)]})()"), [true, true, true, true, false]);
+    await phone.picture(`phone-${label}`); await phone.key('Escape'); await closed(phone);
+  }
+  check('a serial number is not shown without the key', (await sim.state()).storage.drives.map((d) => d.serial), [null, null, null, null]);
+
+  check('nothing is reported so far', await wide.run("document.getElementById('notes').hidden"));
+  await sim.elsewhere({ control: { stall_seconds: 10 } });
+  sim.fault('--stop-fan', '2', '--drop-sensor', 'cpro:temp3');
+  await wide.until("document.querySelectorAll('.fi')[1].innerText.includes('Not turning')", 'the stopped fan', 40000);
+  await wide.until("document.querySelectorAll('.fi')[3].innerText.includes('Sensor missing')", 'the missing sensor', 9000);
+  check('the stopped fan is named at the top', /Processor.*has stopped/.test(await wide.text('#notes')));
+  check('the two-wire fan is not reported', /Not turning/.test(await wide.run("document.querySelectorAll('.fi')[4].innerText")), false);
+  await wide.picture('wide-fault');
+  await wide.go('sensors');
+  check('the missing sensor says since when', /No answer[\s\S]*since \d\d:\d\d, last value/.test(await wide.text('main')));
+  await wide.fits('sensors with a fault');
+  check('no script error and nothing blocked on the phone', phone.wrong(), []);
+  check('no script error and nothing blocked on the computer', wide.wrong(), []);
+}
+
+/* ---- the key, changes by others, and what each page saves ---- */
+async function works(browser, sim) {
+  const page = await visit(browser, sim, { width: 1280, height: 900, dark: true }), fan = async (i = 0) => (await sim.saved()).fans[i];
+  const keep = "document.querySelector('[data-do=save]')";
+  await rename(page, 'First');
+  check('a change waits to be saved', await page.run(`${keep}.disabled`), false);
+  check('the menu shows that something is not saved', await page.count('#menu .un'), 1);
+  await page.click('[data-do=save]'); await enter(page, 'not-the-key');
+  await page.until("document.querySelector('dialog [role=alert]').textContent.includes('not correct')", 'the answer to a wrong key');
+  await page.press('Only view', 'dialog'); await closed(page);
+  check('nothing is saved without the key', (await fan()).name, 'Front');
+  check('the change is still there to be saved', await page.run(`${keep}.disabled`), false);
+  await page.click('[data-do=save]'); await enter(page, sim.key);
+  await page.until(`${keep}.disabled`, 'the saved change');
+  check('the change is saved after the key was entered', (await fan()).name, 'First');
+  await rename(page, '<b id=evil>Second</b>'); await page.click('[data-do=save]'); await page.until(`${keep}.disabled`, 'the second change');
+  check('the key is asked for only once', (await fan()).name, '<b id=evil>Second</b>');
+  check('a name never becomes a part of the page', await page.count('#evil'), 0);
+  check('no script can read the session, and no key is stored', await page.run('[document.cookie, localStorage.length, sessionStorage.length]'), ['', 0, 0]);
+
+  // Somebody else changes something else: that is no reason to ask.
+  await rename(page, 'Mine');
+  check('another device saves', await sim.elsewhere({ sensor_names: { 'cpro:temp1': 'Theirs' } }), 200);
+  await page.click('[data-do=save]'); await page.until(`${keep}.disabled`, 'the change next to another one');
+  check('both changes are kept', [(await fan()).name, (await sim.saved()).sensor_names['cpro:temp1']], ['Mine', 'Theirs']);
+  // The same setting: here only a person can decide.
+  for (const [button, result, open] of [['Go back', 'Theirs 1', true], ['Keep theirs', 'Theirs 2', false], ['Save mine', 'Mine 3', false]]) {
+    const n = result.slice(-1);
+    await rename(page, `Mine ${n}`);
+    await sim.elsewhere({ fans: [{ index: 1, name: `Theirs ${n}` }] });
+    await page.click('[data-do=save]'); await asks(page, 'Changed elsewhere');
+    await page.press(button, 'dialog'); await closed(page); await pause(400);
+    check(`“${button}” does what it says`, [(await fan()).name, await page.run(`!${keep}.disabled`)], [result, open]);
+    if (open) { await page.press('Discard'); check('a change can be discarded', await page.text('.ed h2'), 'Theirs 1'); }
+  }
+
+  // A curve with the mouse and with the keyboard.
+  const spot = await page.spot('.crs .pt[data-i="2"]');
+  await page.drag(spot, [spot[0] + 12, spot[1] - 15]); await page.key('ArrowUp'); await page.click('[data-do=save]');
+  await page.until(`${keep}.disabled`, 'the saved curve');
+  const moved = (await fan()).curve[2];
+  check('a point was moved', [moved[0] > 50 && moved[0] < 60, moved[1] > 50 && moved[1] < 75], [true, true]);
+
+  // Manual speed: from the present one, turned with the keyboard, and it ends.
+  await page.press('Manual');
+  await until(async () => (await sim.state()).fans[0].reason === 'manual', 'the manual speed');
+  await page.until("document.querySelector('.ed .dl').getAttribute('role') === 'slider'", 'the dial that can be turned');
+  await page.run("document.querySelector('.ed .dl').focus()"); await page.key('End');
+  await until(async () => (await sim.state()).fans[0].target === 100, 'the turned dial');
+  const left = (await sim.state()).fans[0].until - Date.now() / 1000;
+  check('a manual speed lasts an hour at first', left > 3500 && left <= 3601);
+  await page.press('Curve', '.ed .md');
+  await until(async () => (await sim.state()).fans[0].reason === 'curve', 'the curve again');
+  check('the curve is used again', (await sim.state()).fans[0].until, null);
+
+  // Sensors: a name, the original name again, and the graph.
+  await page.go('sensors');
+  const field = '[aria-label="Name of Commander Pro · Probe 2"]';
+  await page.fill(field, 'Drive cage'); await until(async () => (await sim.saved()).sensor_names['cpro:temp2'] === 'Drive cage', 'the name');
+  await page.fill(field, ''); await page.run(`document.querySelector('${field}').dispatchEvent(new Event('change'))`);
+  await until(async () => !(await sim.saved()).sensor_names['cpro:temp2'], 'the original name');
+  check('other names stay', (await sim.saved()).sensor_names['cpro:temp1'], 'Theirs');
+  await page.press('Add to graph'); await until(async () => (await sim.saved()).ui.chart_sensors.length === 1, 'the sensor in the graph');
+
+  // The history: lines on and off, enlarging, and back.
+  await page.go('history');
+  await page.until("document.querySelectorAll('.hg')[1].querySelectorAll('circle').length === 5", 'five fans in the graph');
+  await page.click('.hg:last-child .chs button');
+  check('a name switches its line off', await page.run("document.querySelectorAll('.hg')[1].querySelectorAll('.hst circle').length"), 4);
+  check('the added sensor is in the graph', /Drive 1/.test(await page.text('.hg .chs')));
+  const [x, y] = await page.spot('.hst', 0.3, 0.5);
+  await page.drag([x, y], [x + 200, y]);
+  check('a part can be enlarged', await page.run("getComputedStyle(document.querySelector('.whole')).display !== 'none'"));
+  await page.press('Show all');
+  check('and the whole time shown again', await page.run("document.querySelector('.whole').hidden"));
+  await page.press('7 days'); await page.until("/\\d\\d\\.\\d\\d\\./.test(document.querySelector('.hst').textContent)", 'seven days');
+
+  // Limits with the keyboard.
+  await page.go('limits');
+  await page.run("document.querySelector('[data-mark=\"drive warn\"]').focus()"); await page.key('ArrowLeft'); await page.key('ArrowLeft');
+  check('a limit is not used before it is saved', (await sim.state()).limits.drive.warn, 60);
+  await page.click('[data-do=save]'); await until(async () => (await sim.state()).limits.drive.warn === 58, 'the new limit');
+  await page.until("[...document.querySelectorAll('.lm .low')].some(b=>!b.hidden)", 'the way back');
+  await page.press('Automatic'); await until(async () => (await sim.state()).limits.drive.warn === 60, 'the automatic limit');
+  await page.run("document.querySelector('[data-mark=\"drive full\"]').focus()"); for (let i = 0; i < 9; i++) await page.key('ArrowRight');
+  await page.click('[data-do=save]'); await page.until("document.querySelector('#toast.on.bad')?.textContent.includes('74')", 'the refusal of a limit above that of the drives');
+  check('a refused limit is not used', (await sim.state()).limits.drive.full, 66);
+  await page.press('Discard');
+
+  // Small settings are saved at once.
+  await page.go('settings');
+  await page.press('White'); await until(async () => (await sim.saved()).ui.theme === 'light', 'the surface');
+  await page.click('[aria-label=Orange]'); await until(async () => (await sim.saved()).ui.accent === '#ff8800', 'the accent colour');
+  check('the page has the new look', await page.run("[document.documentElement.style.colorScheme, document.documentElement.style.getPropertyValue('--acc')]"), ['light', '#ff8800']);
+  await page.press('Accent colour'); await until(async () => (await sim.saved()).ui.dials === 'accent', 'the colour of the dials');
+  check('the end of the access is shown', /Unlocked until \d\d\.\d\d\.\d{4}/.test(await page.text('.sets')));
+  await page.click('#lock'); await page.until("document.getElementById('lock').innerText === 'Locked'", 'the locked page');
+  check('a locked page cannot change anything', await page.run("fetch('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)"), 401);
+  check('no script error and nothing blocked', page.wrong().filter((text) => !/status of 400/.test(text)), []);
+}
+
+let browser;
+try {
   browser = await launch();
-
-  /* ---- a phone: everything fits, and a curve can be edited by touch ---- */
-  const phone = await browser.page({ width: 390, height: 844, touch: true });
-  await phone.open(url);
-  await phone.until("document.querySelectorAll('#fans .card').length === 6", 'the fan cards');
-  await phone.until("document.querySelectorAll('#disks tbody tr').length === 4", 'the drives');
-  for (const width of [320, 390, 768, 1280]) {
-    await phone.size(width, 844);
-    await pause(120);
-    check(`the page fits into ${width} pixels`, await wide(phone) <= 0);
-  }
-  await phone.size(390, 844);
-  await picture(phone, 'phone');
-  const card = "document.querySelector('#fans .card')";
-  const count = `${card}.querySelectorAll('.curve .handle').length`;
-  const before = await phone.run(count);
-  await phone.click('#fans .card .curve-add');
-  check('a point is added with a button', await phone.run(count), before + 1);
-  check('the new point is selected', await phone.run(`${card}.querySelectorAll('.handle.selected').length`), 1);
-  await phone.click('#fans .card .curve-remove');
-  check('a point is removed with a button', await phone.run(count), before);
-  check('without a selected point there is nothing to remove', await phone.run(`${card}.querySelector('.curve-remove').disabled`));
-  for (const name of ['btn-settings', 'btn-sensors']) {
-    await phone.click(`#${name}`);
-    const box = await phone.run("(()=>{const d=document.querySelector('dialog[open]'),r=d.getBoundingClientRect();return [r.left>=0,r.right<=innerWidth,d.scrollWidth<=d.clientWidth]})()");
-    check(`the dialog of ${name} fits on a phone`, box, [true, true, true]);
-    await picture(phone, name);
-    await phone.key('Escape');
-  }
-
-  /* ---- the key ---- */
-  const page = await browser.page({ width: 1280, height: 900 });
-  await page.open(url);
-  await page.until("document.querySelectorAll('#fans .card').length === 6", 'the fan cards');
-  await page.until("document.querySelectorAll('#disks tbody tr').length === 4", 'the drives');
-  const rename = async (name) => {
-    await page.run(`(()=>{const i=document.querySelector('#fans .card input.name');i.value=${JSON.stringify(name)};i.dispatchEvent(new Event('input'))})()`);
-    await page.click('#btn-apply');
-  };
-  const enter = async (text) => {
-    await page.run("document.getElementById('key-input').value=''");
-    await page.click('#key-input'); await page.type(text); await page.key('Enter', '\r');
-  };
-  await rename('First');
-  await page.until(shown('key-dialog'), 'the question for the key');
-  await picture(page, 'key');
-  await enter('not-the-key');
-  await page.until("!document.getElementById('key-error').hidden", 'the answer to a wrong key');
-  await page.click('#key-cancel');
-  await pause(150);
-  check('nothing is saved without the key', (await saved(page)).fans[0].name, 'Front');
-  check('the change is still there to be saved', await page.run("!document.getElementById('btn-apply').disabled"));
-  page.problems.length = 0;                 // the refusals above are logged by the browser
-  await page.click('#btn-apply');
-  await page.until(shown('key-dialog'), 'the question for the key');
-  await enter(key);
-  await page.until("document.getElementById('btn-apply').disabled", 'the saved change');
-  check('the change is saved after the key was entered', (await saved(page)).fans[0].name, 'First');
-  await rename('Second');
-  await page.until("document.getElementById('btn-apply').disabled", 'the second change');
-  check('the key is asked for only once', (await saved(page)).fans[0].name, 'Second');
-  check('no script can read the session', await page.run('document.cookie'), '');
-
-  /* ---- somebody else has saved in the meantime ---- */
-  await page.run("(()=>{const i=document.querySelector('#fans .card input.name');i.value='Mine';i.dispatchEvent(new Event('input'))})()");
-  check('another change is accepted', await elsewhere(page, { sensor_names: { 'cpro:temp1': 'Theirs' } }), 200);
-  await page.click('#btn-apply');
-  await page.until(shown('conflict-dialog'), 'the question about the newer settings');
-  await picture(page, 'conflict');
-  await page.click('#conflict-cancel');
-  check('going back changes nothing', (await saved(page)).fans[0].name, 'Second');
-  await page.click('#btn-apply');
-  await page.until(shown('conflict-dialog'), 'the question again');
-  await page.click('#conflict-theirs');
-  await page.until("document.querySelector('#fans .card input.name').value === 'Second'", 'the newer settings');
-  check('their change is kept', (await saved(page)).sensor_names['cpro:temp1'], 'Theirs');
-  await page.run("(()=>{const i=document.querySelector('#fans .card input.name');i.value='Mine';i.dispatchEvent(new Event('input'))})()");
-  await elsewhere(page, { sensor_names: { 'cpro:temp1': 'Again' } });
-  await page.click('#btn-apply');
-  await page.until(shown('conflict-dialog'), 'the question a third time');
-  await page.click('#conflict-mine');
-  await page.until("document.getElementById('btn-apply').disabled", 'my settings');
-  check('saving mine replaces them', (await saved(page)).fans[0].name, 'Mine');
-
-  /* ---- small settings are saved at once, whatever others do ---- */
-  await page.click('#btn-settings');
-  await elsewhere(page, { sensor_names: { 'cpro:temp1': 'Intake' } });
-  await page.click('[data-theme-value="light"]');
-  await page.until("fetch('/api/config').then(r=>r.json()).then(c=>c.ui.theme==='light')", 'the saved theme');
-  check('no question for a small setting', await page.run(shown('conflict-dialog')), false);
-  check('a small setting leaves the others alone', (await saved(page)).sensor_names['cpro:temp1'], 'Intake');
-  check('there are limits for each kind of device', await page.run("document.querySelectorAll('.limit-row').length > 1"));
-  await page.key('Escape');
-
-  /* ---- faults are visible ---- */
-  await elsewhere(page, { control: { stall_seconds: 10 } });
-  check('nothing is wrong so far', page.problems.filter((text) => !/40[19]/.test(text)), []);
-  fault('--stop-fan', '2', '--drop-sensor', 'cpro:temp1');
-  await page.until("document.querySelectorAll('#fans .card')[1].textContent.includes('has stopped')", 'the stopped fan on its card', 60000);
-  check('the stopped fan is named at the top', await page.run("document.getElementById('banner').textContent.includes('Processor')"));
-  await picture(page, 'fault');
-  check('no script error and nothing blocked on the phone', phone.problems, []);
-  check('no script error and nothing blocked', page.problems.filter((text) => !/40[19]/.test(text)), []);
+  const parts = await Promise.allSettled([[looks, PORT], [works, PORT + 1]].map(async ([part, port]) => part(browser, await simulate(port))));
+  for (const part of parts) if (part.status === 'rejected') check(`stopped: ${part.reason.stack}`, false);
 } catch (error) {
   check(`stopped: ${error.message}`, false);
 } finally {
   await browser?.close();
-  server.kill('SIGTERM');
-  await new Promise((done) => (server.exitCode === null ? server.on('exit', done) : done()));
+  for (const program of started) program.kill('SIGTERM');
+  await Promise.all(started.map((program) => new Promise((done) => (program.exitCode === null && program.signalCode === null ? program.on('exit', done) : done()))));
 }
 process.exit(failures ? 1 : 0);

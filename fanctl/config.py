@@ -86,7 +86,8 @@ def default_config() -> dict:
         },
         "ui": {
             "theme": "dark",        # dark | light | system
-            "accent": "#4aa3ff",
+            "accent": "#0a84ff",
+            "dials": "value",       # value | accent: what colours dials and bars
             "favorites": [],        # saved accent colours, newest first, max 10
             "chart_sensors": [],    # extra sensors to plot beyond those a fan uses
         },
@@ -262,6 +263,7 @@ def normalize(raw: Any) -> dict:
     cfg["ui"]["theme"] = _one_of(ui_raw.get("theme"), ("dark", "light", "system"),
                                  cfg["ui"]["theme"])
     cfg["ui"]["accent"] = _hex_colour(ui_raw.get("accent"), cfg["ui"]["accent"])
+    cfg["ui"]["dials"] = _one_of(ui_raw.get("dials"), ("value", "accent"), cfg["ui"]["dials"])
 
     favorites: list[str] = []
     raw_favorites = ui_raw.get("favorites")
@@ -396,8 +398,11 @@ def from_version_1(raw: dict) -> dict:
     The single emergency temperature becomes a limit per kind of device. Its
     old default is replaced by the new defaults; a value that somebody had set
     lower on purpose is kept wherever it protects more than the new default.
+    The old default accent colour becomes the new one; a chosen one stays.
     """
     cfg = normalize(raw)
+    if cfg["ui"]["accent"] == "#4aa3ff":        # its default, so nobody had chosen it
+        cfg["ui"]["accent"] = default_config()["ui"]["accent"]
     control = raw.get("control") if isinstance(raw.get("control"), dict) else {}
     chosen = _num(control.get("emergency_temp"), 30.0, 120.0, 85.0)
     if chosen < 85.0:

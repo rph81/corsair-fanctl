@@ -174,7 +174,8 @@ def test_key() -> None:
         page = {path: both.ask("GET", path)[0] for path in ("/", "/style.css", "/app.js")}
         check("the page loads completely without the key", set(page.values()), {200})
         status, state, _ = both.ask("GET", "/api/state")
-        check("reading is open", (status, state["auth"]), (200, {"key_set": True, "unlocked": False}))
+        check("reading is open", (status, state["auth"]),
+              (200, {"key_set": True, "unlocked": False, "until": None}))
         text = json.dumps(state)
         check("neither key nor hash nor serial numbers in the answer",
               [word for word in (KEY, "scrypt", "key_hash", "EXAMPLE0001") if word in text], [])
@@ -199,7 +200,9 @@ def test_key() -> None:
         session = {"Cookie": cookie.split(";")[0]}
         check("the session is enough",
               both.ask("POST", "/api/fan/2", {"mode": "fixed"}, session)[0], 200)
-        check("and shown", both.ask("GET", "/api/state", headers=session)[1]["auth"]["unlocked"])
+        shown = both.ask("GET", "/api/state", headers=session)[1]["auth"]
+        check("and shown", shown["unlocked"])
+        check("with its end", shown["until"] > time.time())
         both.ask("POST", "/api/lock", {}, session)
         check("lock ends it", both.ask("POST", "/api/fan/2", {"mode": "off"}, session)[0], 401)
         codes = [both.ask("POST", "/api/unlock", {"key": "wrong"})[0] for _ in range(7)]
@@ -268,7 +271,8 @@ def test_http_interface() -> None:
               - set(state["storage"]), set())
         check("in the settings", {"control", "http", "ui", "sensor_names", "storage", "fans"}
               - set(state["config"]), set())
-        check("the new ones", {"api", "alarms", "limits", "loop_age", "revision"} - set(state), set())
+        check("the new ones", {"api", "alarms", "limits", "loop_age", "revision", "saved"}
+              - set(state), set())
         check("and in every fan", {"two_wire", "connected", "stopped", "missing", "until"}
               - set(state["fans"][0]), set())
         check("the number of the format", state["api"], 2)

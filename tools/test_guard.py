@@ -459,6 +459,7 @@ def test_guard_sessions_on_disk() -> None:
         check("the file is private", stat.S_IMODE(os.stat(path).st_mode), 0o600)
         again = g.Sessions(path, limit=3, clock=clock)
         check("valid after a restart", again.valid(token, ["key-1"]))
+        check("and it says until when", again.until(token, ["key-1"]), clock() + 100)
         check("not with another key", again.valid(token, ["key-2"]), False)
         clock.advance(101)
         check("not after its end", again.valid(token, ["key-1"]), False)

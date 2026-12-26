@@ -15,7 +15,7 @@ SmartHBA or SmartRAID controller** (read with `arcconf`). Linux does not see
 these drives as temperature sensors, so other fan tools cannot follow them.
 Developed with an HP Microsemi/Adaptec SmartHBA 2100-4i4e.
 
-![six fan channels, each with a live readout, a mode selector, a curve and a sensor list](docs/screenshot.png)
+![the page of the fans: all fans on the left, one of them opened with its dial and curve, the drives below](docs/screenshot.png)
 
 - Six channels, each following a **curve**, at a **fixed** speed or **off**.
 - A curve can follow any temperature of the host: the probes of the Commander
@@ -28,6 +28,8 @@ Developed with an HP Microsemi/Adaptec SmartHBA 2100-4i4e.
   temperature limit, and a hang restarts the program.
 - Alarms on the page, in the journal, by e-mail and for Home Assistant.
 - Everybody at home can look; changing something needs a key.
+- One page for the computer and the phone, in black or white. Dials and bars show
+  their value by colour; the accent colour is your choice.
 - No Python packages, no agent inside your VMs, no cloud account.
 
 **Coming from version 1?** Read [Update](#update) first. Version 1 is kept on the
@@ -71,13 +73,24 @@ published beside it: `sha256sum -c corsair-fanctl-<version>.tar.gz.sha256`.
 **At first every fan runs at 80 %**, because none has a temperature to follow
 yet. For each fan that you use:
 
-1. Press **Identify** to see which one it is. It runs at full speed for five
-   seconds. The page asks for the key once.
-2. Give it a name and choose one or more **temperature sources**.
-3. Shape the curve and press **Apply changes**.
+1. Open it on the page **Fans** and press **Find this fan** to see which one it
+   is. It runs at full speed for five seconds. The page asks for the key once.
+2. Give it a name under **More settings**, and choose what it follows with
+   **+ Sensor**.
+3. Shape the curve and press **Save**.
 
-Then mark every 2-wire fan (**Advanced**), and use **Settings → Send a test** to
-see whether e-mail arrives.
+Then mark every 2-wire fan under **Settings**, and press **Send a test** under
+**Limits and alerts** to see whether e-mail arrives.
+
+### The page
+
+| | |
+|---|---|
+| **Fans** | all fans at a glance, one of them opened. Drag the points of its curve, or select one and use the arrow keys. **Manual** lets you turn the dial for 30 minutes, 1 or 4 hours; then the curve is used again. Below are the drives; press one for its details. |
+| **History** | temperatures and fan power, from 15 minutes to 7 days. Point at a graph to read all values, drag across it to enlarge a part, press a name to hide its line. |
+| **Sensors** | a name for each sensor, and what appears in the history |
+| **Limits and alerts** | when you get a message, and when the fans run at full speed |
+| **Settings** | black or white, colours, access, 2-wire fans, the safe speed |
 
 ## Update
 
@@ -312,7 +325,10 @@ everything, and some things only there. After a change by hand:
     "controller": 1, "interval": 30.0, "timeout": 20.0
   },
   "sensor_names": {"cpro:temp1": "Drive cage intake"},
-  "ui": {"theme": "dark", "accent": "#4aa3ff", "favorites": [], "chart_sensors": []},
+  "ui": {"theme": "dark",         // dark | light | system
+         "accent": "#0a84ff", "favorites": [],
+         "dials": "value",        // value | accent: the colour of dials and bars
+         "chart_sensors": []},
   "fans": [{
     "index": 1, "name": "Front intake", "enabled": true,
     "mode": "curve",             // curve | fixed | off
@@ -415,8 +431,8 @@ arcconf getconfig <controller> PD
 ```
 
 on a slow schedule (30 s by default), scrapes out each drive's temperature, and
-publishes them as ordinary sensors. They appear in the **Storage** panel of the
-web UI and in every fan's temperature source list, so a drive-cage fan can
+publishes them as ordinary sensors. They appear on the pages
+**Fans** and **Sensors** and can be chosen for every fan, so a drive-cage fan can
 follow the drives it is actually cooling:
 
 ```json
@@ -581,7 +597,8 @@ fanctl/
   arcconf.py     drives behind Adaptec   history.py   the last seven days
   backends.py    kernel driver, liquidctl  alarms.py, mailer.py  messages
   install.py     installation, update, way back
-web/             the page: no framework, no build step
+web/             the page: no framework, no build step. neu.js and neu.css are the
+                 controls and the look, shared with proxmox-rackdash
 systemd/         the services, with every restriction explained
 bin/             how the services and the command are started
 tools/           tests and simulator
@@ -592,3 +609,6 @@ tools/           tests and simulator
 ## Licence
 
 MIT.
+
+The typeface Figtree in `web/` is under the SIL Open Font License, see
+`web/OFL.txt`.

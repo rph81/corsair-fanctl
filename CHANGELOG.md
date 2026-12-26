@@ -56,11 +56,19 @@ version 1 with one command.
 
 ### Page and API
 - A page that has been open for a long time no longer overwrites newer settings.
-  It asks.
-- The page fits on a phone. Curve points can be added and removed with buttons.
+  It asks when two devices have changed the same one.
+- **A new page**: Fans, History, Sensors, Limits and alerts, Settings. Black or
+  white, dials and bars coloured by their value, one accent colour of your choice.
+- It fits on a phone, with the menu at the bottom. Everything can be reached with
+  the keyboard. Curve points can be added and removed with buttons.
+- The history shows temperatures and fan power in two graphs on one time line.
+- Manual speed on the page: turn the dial, for 30 minutes, 1 or 4 hours.
+- The old default accent colour becomes the new blue. A colour you chose stays.
+- The page no longer offers the device backend, the interval and the repetition of
+  the speeds. They are still in the settings file.
 - Requests are checked more strictly, idle connections are closed, and their
   number is limited. Address, port and key can be changed only on the server.
-- New in `/api/state`: `api`, `alarms`, `limits`, `revision`, `loop_age`, and for
+- New in `/api/state`: `api`, `alarms`, `limits`, `revision`, `saved`, `loop_age`, and for
   each fan `connected`, `stopped`, `two_wire`, `missing` and `until`. All fields
   of version 1 are still there. Serial numbers of drives need the key.
 - Manual speed with an end, through `POST /api/fan/<n>/override`.

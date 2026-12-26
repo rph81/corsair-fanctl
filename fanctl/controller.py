@@ -91,6 +91,7 @@ class Controller:
         # back as a sentence for the page, next to the best settings available.
         self.config, self.config_warning = settings.load_core(config_path)
         self.revision = config_module.revision(self.config)
+        self._saved = self._file.saved_at()
 
         self._lock = threading.RLock()         # the state shared with the socket
         self._change_lock = threading.Lock()   # one change of the settings at a time
@@ -702,6 +703,7 @@ class Controller:
                 "api": API,
                 "version": __version__,
                 "revision": self.revision,
+                "saved": self._saved,
                 "connected": self._backend is not None,
                 "error": self._error or self._loop_error,
                 "warning": self.config_warning,
@@ -820,6 +822,7 @@ class Controller:
             with self._lock:
                 old, self.config = self.config, new_config
                 self.revision = config_module.revision(new_config)
+                self._saved = self._file.saved_at()
                 self.config_warning = None
                 self._history.keep_days(new_config["history"]["days"])
                 self._written.clear()          # write every duty again

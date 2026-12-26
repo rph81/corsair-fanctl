@@ -30,11 +30,15 @@ def test_page_follows_the_content_policy() -> None:
     """The policy of the web process forbids styles and scripts in the markup."""
     with open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8") as handle:
         page = handle.read()
-    with open(os.path.join(ROOT, "web", "app.js"), encoding="utf-8") as handle:
-        script = handle.read()
+    script = ""
+    for name in sorted(os.listdir(os.path.join(ROOT, "web"))):
+        if name.endswith((".js", ".css")):
+            with open(os.path.join(ROOT, "web", name), encoding="utf-8") as handle:
+                script += handle.read()
     check("no style in the markup", 'style="' in page or "<style" in page, False)
-    check("no script in the markup", page.count("<script"), page.count("<script src="))
-    check("nothing is written as markup", "innerHTML" in script, False)
+    check("no script in the markup", page.count("<script"), page.count('<script type="module" src="app.js">'))
+    check("nothing is written as markup", any(
+        word in script for word in (".innerHTML", ".outerHTML", "insertAdjacentHTML", "document.write")), False)
     check("nothing is loaded from elsewhere",
-          any(word in page + script for word in ('src="http', 'href="http', "fetch('http")), False)
-    check("the page keeps no key", "localStorage.setItem('fanctl-token'" in script, False)
+          any(word in page + script for word in ('src="http', 'href="http', "fetch('http", "url(http")), False)
+    check("the page keeps no key", "localStorage" in script or "sessionStorage" in script, False)

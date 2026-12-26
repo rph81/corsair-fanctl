@@ -198,7 +198,7 @@ def test_settings_of_version_1() -> None:
                                        "force_mode")],
           ["Front", "fixed", 33, ["cpro:temp1"], [[30.0, 20.0], [60.0, 90.0]], "dc"])
     check("appearance and names", (cfg["ui"], cfg["sensor_names"]),
-          (VERSION_1["ui"], VERSION_1["sensor_names"]))
+          (dict(VERSION_1["ui"], dials="value"), VERSION_1["sensor_names"]))
     check("control and storage", (cfg["control"]["interval"], cfg["control"]["failsafe_duty"],
                                   cfg["storage"]["command"], cfg["storage"]["controller"]),
           (3.0, 70, "/opt/arcconf", 2))
@@ -215,6 +215,10 @@ def test_settings_of_version_1() -> None:
     check("a second setup changes nothing", settings.load_core(place + "/core.json")[0]
           ["sensor_names"], {"a": "b"})
 
+    colours = [config.from_version_1({"ui": {"accent": colour}})["ui"]["accent"]
+               for colour in ("#4aa3ff", "#112233")]
+    check("the old default colour becomes the new one, a chosen one stays",
+          colours, ["#0a84ff", "#112233"])
     low = config.from_version_1({"control": {"emergency_temp": 60}})["limits"]
     check("an emergency temperature set lower on purpose is kept",
           (low["drive"]["full"], low["processor"]["full"]), (60.0, 60.0))
