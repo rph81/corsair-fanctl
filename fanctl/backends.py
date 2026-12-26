@@ -245,6 +245,8 @@ class LiquidctlBackend:
             from liquidctl.driver import find_liquidctl_devices
         except ImportError as exc:  # pragma: no cover - depends on host
             raise BackendError("the liquidctl package is not installed") from exc
+        # It warns at every single reading that the kernel driver is there too.
+        logging.getLogger("liquidctl").setLevel(logging.ERROR)
 
         device = None
         for candidate in find_liquidctl_devices():
@@ -361,11 +363,17 @@ def create(preference: str = "auto", forced: dict[int, str] | None = None):
     mode hwmon wins when present, because it avoids fighting the kernel driver
     for the USB endpoint.  A preference decides which one is tried first. It
     never leaves the fans without control when only the other one works.
+
+    The kernel driver offers only the channels on which the device has found a
+    fan, and after a loss of power it often finds none where a 2-wire fan is.
+    In ``auto`` mode a channel with a forced fan type that is missing there is
+    therefore a reason to take liquidctl, which can set the type.
     """
+    forced = forced or {}
     order = {"liquidctl": (LiquidctlBackend, HwmonBackend)}.get(
         preference, (HwmonBackend, LiquidctlBackend))
 
-    errors = []
+    errors, partial = [], None
     for backend_type in order:
         backend = backend_type(forced=forced)
         try:
@@ -373,8 +381,18 @@ def create(preference: str = "auto", forced: dict[int, str] | None = None):
         except Exception as exc:  # BackendError, or anything a driver raises
             errors.append(f"{backend.name}: {exc}")
             continue
+        lacking = sorted(set(forced) - {fan["index"] for fan in backend.describe()["fans"]
+                                        if fan["connected"]})
+        if lacking and preference == "auto" and backend_type is not order[-1]:
+            LOG.warning("%s does not offer fan %s, whose type is set by hand; trying %s",
+                        backend.name, ", ".join(map(str, lacking)), order[-1].name)
+            partial = backend
+            continue
         if preference not in ("auto", backend.name):
             LOG.warning("%s is not usable (%s); %s is used instead",
                         preference, errors[0], backend.name)
         return backend
+    if partial is not None:         # better all fans but one than none
+        LOG.warning("%s; %s is used without that fan", errors[-1], partial.name)
+        return partial
     raise BackendError("; ".join(errors))

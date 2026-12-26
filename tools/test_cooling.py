@@ -71,6 +71,69 @@ def test_real_driver_name() -> None:
               [s["id"] for s in state["sensors"] if s["id"].startswith("hwmon:cors")], [])
 
 
+def test_two_wire_fan_after_a_power_cut() -> None:
+    print("a 2-wire fan that the kernel driver does not find")
+    original, opened = backends.LiquidctlBackend, []
+
+    class Usb:
+        name = "liquidctl"
+        works = True
+
+        def __init__(self, forced=None):
+            self.forced, self.set = forced or {}, {}
+            opened.append(self)
+
+        def open(self):
+            if not self.works:
+                raise backends.BackendError("the liquidctl package is not installed")
+
+        def describe(self):
+            return {"backend": self.name, "probes": [{"index": 2, "connected": True}],
+                    "fans": [{"index": i, "connected": i < 3 or i in self.forced, "type": "PWM",
+                              "note": None} for i in range(1, 7)]}
+
+        def read(self):
+            return {"rpm": {1: 900, 2: 900}, "temps": {2: 40.0}, "volts": {}}
+
+        def current_duty(self, index):
+            return None
+
+        def set_duty(self, index, duty):
+            self.set[index] = duty
+
+        def close(self):
+            pass
+
+    def two_wires(cfg):
+        cfg["fans"][2].update(two_wire=True, force_mode="dc")
+
+    backends.LiquidctlBackend = Usb
+    try:
+        bench = Bench(two_wires)
+        bench.turn()
+        check("found by the kernel driver: that one is used",
+              (bench.controller.snapshot()["device"]["backend"], opened), ("hwmon", []))
+        bench = Bench(two_wires, fans=(1, 2))
+        bench.turn(4)
+        check("not found: the other way is used, with the type set by hand",
+              (bench.controller.snapshot()["device"]["backend"], opened[-1].forced),
+              ("liquidctl", {3: "dc"}))
+        check("and all three fans get a speed", {1, 2, 3} <= set(opened[-1].set))
+        check("no alarm", bench.alarms(), [])
+        Usb.works = False
+        bench = Bench(two_wires, fans=(1, 2))
+        bench.turn(4)
+        check("without the other way: the kernel driver keeps the rest",
+              (bench.controller.snapshot()["device"]["backend"], bench.fan(1)["connected"]),
+              ("hwmon", True))
+        check("and an alarm names the fan", bench.alarms(), ["fan:3:absent"])
+        bench = Bench(lambda cfg: None, fans=(1, 2))
+        bench.turn(4)
+        check("an empty channel that nobody marked is no alarm", bench.alarms(), [])
+    finally:
+        backends.LiquidctlBackend = original
+
+
 def test_lost_sensor_never_slows_a_fan() -> None:
     print("a lost sensor (F1, F10)")
     bench = Bench(fan1(sensors=["cpro:temp1", "cpro:temp2"]))

@@ -25,6 +25,9 @@ takes over all settings of version 1, and `corsair-fanctl rollback
 ### Cooling
 - A missing sensor never slows a fan down. After 30 seconds the fan runs at the
   failsafe duty or faster, and there is an alarm.
+- A 2-wire fan with its type set by hand stays under control when the kernel
+  driver no longer finds it, for example after a power cut: liquidctl takes over.
+  If that is not possible, an alarm names the fan.
 - A stopped fan is noticed after 30 seconds (10 or 60, if you prefer). It gets
   full power to start again, and the other fans run faster.
 - Limits for each kind of device, derived from what the device itself reports,

@@ -393,20 +393,21 @@ such a channel is physically expected, not a fault.
 To force a channel, open its **Advanced** section and set **Fan type** to
 `DC - 3-pin or 2-wire`. The program reconnects and sets the channel.
 
-**Forcing a mode that auto-detection rejected needs the liquidctl backend.** The
+**A forced fan that auto-detection rejects is driven through liquidctl.** The
 `corsair-cpro` kernel driver only exposes `pwmN` for channels it believes are
-populated, and it has no interface for overriding the fan mode at all - so on
-the hwmon backend there is simply nothing to write to. The UI says so on the
-affected card rather than failing quietly. To fix it:
+populated, and it cannot override the fan mode. With `control.backend` set to
+`auto`, the program notices that such a channel is missing and uses liquidctl for
+all fans instead. This matters after a power cut: a 2-wire fan that was found
+before may then be missing. liquidctl has to be there for it, either as the
+package of the distribution (`apt install liquidctl`) or with:
 
 ```bash
 ./install.sh --with-liquidctl
 ```
 
-Then set `control.backend` to `liquidctl` in the settings file (see below) and
-restart the core. If the kernel module is bound, liquidctl would otherwise
-*silently discard* the fan-mode request (it only logs a warning), so the program
-switches to direct USB access whenever a channel is forced. Where the two
+Without it the other fans are still controlled, and an alarm names the one that
+is not. liquidctl uses direct USB access whenever a channel is forced, because it
+would otherwise *silently discard* the fan mode. Where the two
 fight over the device, blacklist the module:
 
 ```bash

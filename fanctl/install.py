@@ -216,6 +216,15 @@ class Installation:
         inside = os.path.join(PREFIX, release, "venv", "bin", "python")
         return inside if os.path.lexists(self.computer.path(inside)) else self.computer.python
 
+    def check_forced(self, release: str) -> None:
+        """A fan type set by hand can need the way without the kernel driver."""
+        cfg, _problem = settings.load_core(os.path.join(self.config_dir, settings.CORE_FILE))
+        forced = [str(f["index"]) for f in cfg["fans"] if f["enabled"] and f["force_mode"]]
+        if forced and not self.computer.run(self.python_of(release), "-I", "-c",
+                                            "import liquidctl.driver", quiet=True):
+            warn(f"The type of fan {', '.join(forced)} is set by hand. After a power cut the kernel "
+                 "driver may not find such a fan. Add the way that does: --with-liquidctl.")
+
     def check(self, release: str) -> int:
         """Runs `--check` of the new version while the old one is still at work."""
         say("checking the new version")
@@ -456,6 +465,7 @@ class Installation:
             if with_liquidctl:
                 self.add_liquidctl(release)
             self.settle(args)
+            self.check_forced(release)
             ready = self.check(release) == 0
             if before == OLD_NAME:
                 self.keep_version_1()

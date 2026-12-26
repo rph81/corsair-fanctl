@@ -637,6 +637,16 @@ class Controller:
                 faults["device"] = {"level": "bad", "text": (
                     "The fan controller cannot be reached, so the fans are not controlled. "
                     "They keep their last speed.")}
+            if self._backend is not None:
+                connected = self._connected()
+                for fan in self.config["fans"]:
+                    # Only somebody who knows that a fan is there sets these.
+                    if (fan["enabled"] and (fan["two_wire"] or fan["force_mode"])
+                            and fan["index"] not in connected):
+                        faults[f"fan:{fan['index']}:absent"] = {
+                            "level": "bad", "fan": fan["index"], "text": (
+                                f"{self._fan_name(fan['index'])} is not found by the fan "
+                                "controller, so its speed is not controlled.")}
             for index in sorted(self._standing()):
                 faults[f"fan:{index}:stopped"] = {"level": "bad", "fan": index, "text": (
                     f"{self._fan_name(index)} has stopped. The other fans run faster.")}
