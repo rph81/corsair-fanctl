@@ -19,7 +19,7 @@ if ROOT not in sys.path:
 FAILURES: list[str] = []
 
 
-def check(name: str, actual, expected=True) -> None:
+def check(name: str, actual=True, expected=True) -> None:
     if actual == expected:
         print(f"  ok   {name}")
     else:

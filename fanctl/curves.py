@@ -61,7 +61,7 @@ class FanController:
             self.control_temp = temp
         return self.control_temp
 
-    def _raw_target(self, fan: dict, temp: float | None) -> float:
+    def _raw_target(self, fan: dict, temp: float | None) -> float | None:
         # Track the control temperature in every mode, not just `curve`. It is a
         # readout as much as a curve input: the UI shows it on the card and the
         # chart plots it, and both used to freeze at the last curve-mode value
@@ -115,9 +115,17 @@ class FanController:
         failsafe_duty: float,
         emergency: bool = False,
         emergency_duty: float = 100.0,
+        floor: float = 0.0,
+        manual: float | None = None,
+        now: float | None = None,
     ) -> float:
-        """Advance one control tick and return the duty to command (0-100)."""
-        now = time.monotonic()
+        """Advance one control tick and return the duty to command (0-100).
+
+        `manual` replaces the mode and the curve for as long as it is given.
+        `floor` is the least that the situation allows. It applies at once and
+        to everything: a curve, a fixed speed, off, manual and the fan test.
+        """
+        now = time.monotonic() if now is None else now
 
         if emergency:
             # Skip hysteresis and slew limiting entirely; this is the path that
@@ -129,11 +137,18 @@ class FanController:
             return self.duty
 
         target = self._raw_target(fan, temp)
-        if target is None:
-            target = float(failsafe_duty)
-            self.control_temp = None
+        if manual is not None:
+            target = duty = max(0.0, min(100.0, float(manual)))
+            self._started = target > 0
+        else:
+            if target is None:
+                target = float(failsafe_duty)
+                self.control_temp = None
+            duty = self._slew(target, fan, dt, now)
+        if floor > duty:
+            duty, self._started = floor, True
 
-        self.target = target
-        self.duty = max(0.0, min(100.0, self._slew(target, fan, dt, now)))
+        self.target = max(target, floor)
+        self.duty = max(0.0, min(100.0, duty))
         self.stopped = self.duty <= 0.5
         return self.duty

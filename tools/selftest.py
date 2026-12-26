@@ -1,50 +1,42 @@
 #!/usr/bin/env python3
-"""Self-tests for the parts that decide how fast your fans spin.
+"""Runs every test of this project, each in a process of its own.
 
-Run with:  python3 tools/selftest.py
+    python3 tools/selftest.py            everything
+    python3 tools/selftest.py alarm web  only tests with one of these words
+
+The tests of this file date from version 1 and still apply. Where version 2
+behaves differently on purpose, a comment beginning with "V2:" says why. The
+other tests are in the test_*.py files next to this one.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
+import glob
+import importlib
+import io
 import json
+import multiprocessing
 import os
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
+import traceback
+from contextlib import redirect_stderr, redirect_stdout
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fanctl import backends, config as cfg  # noqa: E402
+import testkit  # noqa: E402
+from testkit import FAILURES, FIXTURES, check, close  # noqa: E402
+
+from fanctl import backends, config as cfg, settings  # noqa: E402
 from fanctl.arcconf import parse as parse_arcconf  # noqa: E402
 from fanctl.arcconf import parse_controller  # noqa: E402
 from fanctl.controller import Controller  # noqa: E402
 from fanctl.curves import FanController, interpolate  # noqa: E402
 from fanctl.history import History  # noqa: E402
-from fanctl.httpd import make_server  # noqa: E402
 from fanctl.sensors import mix  # noqa: E402
 from fanctl.nics import read_nics  # noqa: E402
-
-FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-
-FAILURES: list[str] = []
-
-
-def check(name: str, actual, expected) -> None:
-    if actual == expected:
-        print(f"  ok   {name}")
-    else:
-        FAILURES.append(f"{name}: expected {expected!r}, got {actual!r}")
-        print(f"  FAIL {name}: expected {expected!r}, got {actual!r}")
-
-
-def close(name: str, actual: float, expected: float, tol: float = 1e-6) -> None:
-    if abs(actual - expected) <= tol:
-        print(f"  ok   {name}")
-    else:
-        FAILURES.append(f"{name}: expected ~{expected}, got {actual}")
-        print(f"  FAIL {name}: expected ~{expected}, got {actual}")
 
 
 def test_interpolation() -> None:
@@ -88,20 +80,23 @@ def test_config_normalisation() -> None:
     check("non-numeric hysteresis falls back", fan["hysteresis"], 1.5)
     check("bare sensor string accepted", fan["sensors"], ["cpro:temp1"])
     check("interval floored", hostile["control"]["interval"], 0.5)
-    check("emergency temp capped", hostile["control"]["emergency_temp"], 120.0)
+    # V2: the single emergency temperature became limits per kind of device.
+    capped = cfg.normalize({"limits": {"drive": {"full": 999, "warn": 1}}})["limits"]["drive"]
+    check("limits capped", (capped["warn"], capped["full"]), cfg.LIMIT_RANGE)
 
     # The duties used when something is wrong may never be low enough to
     # leave hardware uncooled.
-    floors = cfg.normalize({"control": {"failsafe_duty": 0, "emergency_duty": 0}})
+    # V2: there is no emergency duty any more, an emergency is always 100 %.
+    floors = cfg.normalize({"control": {"failsafe_duty": 0}})
     check("failsafe duty floored", floors["control"]["failsafe_duty"], cfg.MIN_FAILSAFE_DUTY)
-    check("emergency duty floored", floors["control"]["emergency_duty"], cfg.MIN_EMERGENCY_DUTY)
-    ordered = cfg.normalize({"control": {"failsafe_duty": 90, "emergency_duty": 60}})
-    check("emergency never gentler than failsafe", ordered["control"]["emergency_duty"], 90)
-    check("port clamped", hostile["http"]["port"], 65535)
-    check("blank token becomes None", hostile["http"]["auth_token"], None)
+    # V2: port and key moved to web.json, which only the server itself changes.
+    check("nothing about the network in the settings of the core", "http" in hostile, False)
+    web, token = settings.web_from_version_1({"http": {"port": 70000, "auth_token": "   "}})
+    check("impossible port not taken over", web["port"], 8899)
+    check("blank token is no key", (web["key_hash"], token), (None, None))
     check("missing fans backfilled", len(hostile["fans"]), 6)
 
-    check("garbage input yields defaults", cfg.normalize("nonsense")["version"], 1)
+    check("garbage input yields defaults", cfg.normalize("nonsense")["version"], 2)
 
 
 def test_sensor_naming_and_chart() -> None:
@@ -185,24 +180,24 @@ def test_control_temp_in_every_mode() -> None:
 def test_persistence() -> None:
     print("config persistence")
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "nested", "config.json")
+        path = os.path.join(tmp, "nested", "core.json")
         original = cfg.default_config()
         original["fans"][0]["name"] = "Front intake"
-        cfg.save(path, original)
-        check("round-trips through disk", cfg.load(path)["fans"][0]["name"], "Front intake")
+        settings.SettingsFile(path).save(original)
+        check("round-trips through disk", settings.load_core(path)[0]["fans"][0]["name"],
+              "Front intake")
 
+        # V2: a damaged file no longer raises. It is kept, the last good copy
+        # is used and the reason is returned for the page.
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{not json")
-        try:
-            cfg.load(path)
-        except RuntimeError:
-            print("  ok   corrupt file raises rather than silently resetting")
-        else:
-            FAILURES.append("corrupt config did not raise")
-            print("  FAIL corrupt config did not raise")
+        loaded, problem = settings.load_core(path)
+        check("corrupt file is reported rather than silently reset", bool(problem), True)
+        check("the last good copy is used", loaded["fans"][0]["name"], "Front intake")
 
         missing = os.path.join(tmp, "absent.json")
-        check("missing file yields defaults", cfg.load(missing)["version"], 1)
+        check("missing file yields defaults", settings.load_core(missing),
+              (cfg.default_config(), None))
 
 
 def test_control_behaviour() -> None:
@@ -471,6 +466,8 @@ def test_hwmon_empty_channel_one() -> None:
 
 
 class _FakeBackend:
+    """Fans that turn as told, and probes with fixed temperatures."""
+
     name = "fake"
 
     def __init__(self, temps: dict):
@@ -484,7 +481,10 @@ class _FakeBackend:
                 "probes": [{"index": i, "connected": i in self.temps} for i in range(1, 5)]}
 
     def read(self) -> dict:
-        return {"rpm": {}, "temps": dict(self.temps), "volts": {}}
+        return {"rpm": {i: 900 for i in range(1, 7)}, "temps": dict(self.temps), "volts": {}}
+
+    def current_duty(self, index: int) -> float | None:
+        return None
 
     def set_duty(self, index: int, duty: float) -> None:
         self.written[index] = duty
@@ -496,12 +496,11 @@ class _FakeBackend:
 def test_emergency_ignores_mix() -> None:
     print("emergency detection")
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "config.json")
-        config = cfg.default_config()
-        config["control"]["emergency_temp"] = 85.0
+        path = os.path.join(tmp, "core.json")
+        config = cfg.default_config()       # V2: 85 degrees is the default for probes
         config["fans"][0]["sensors"] = ["cpro:temp1", "cpro:temp2"]
         config["fans"][0]["mix"] = "min"        # would hide the hot probe
-        cfg.save(path, config)
+        settings.SettingsFile(path).save(config)
 
         controller = Controller(path)
         backend = _FakeBackend({1: 40.0, 2: 95.0})
@@ -517,85 +516,17 @@ def test_emergency_ignores_mix() -> None:
 def test_corrupt_config_does_not_stop_control() -> None:
     print("corrupt config at startup")
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "config.json")
+        path = os.path.join(tmp, "core.json")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{not json")
         controller = Controller(path)
-        check("started on defaults", controller.config["version"], 1)
+        check("started on defaults", controller.config, cfg.default_config())
         check("warning set", bool(controller.config_warning), True)
         check("warning in snapshot", bool(controller.snapshot()["warning"]), True)
-        backups = [n for n in os.listdir(tmp) if n.startswith("config.json.corrupt-")]
+        # V2: the name says what happened to the file.
+        backups = [n for n in os.listdir(tmp) if n.startswith("core.json.damaged-")]
         check("bad file kept as a backup", len(backups), 1)
         check("original path freed", os.path.exists(path), False)
-
-
-class _StubController:
-    """Just enough of Controller for the HTTP layer."""
-
-    def __init__(self):
-        self.config = cfg.default_config()
-        self.calls: list = []
-
-    def snapshot(self) -> dict:
-        return {"config": self.config}
-
-    def patch_fan(self, index: int, changes: dict) -> dict:
-        self.calls.append(("patch_fan", index, changes))
-        return self.config
-
-    def reconnect(self) -> None:
-        self.calls.append(("reconnect",))
-
-
-def test_http_refuses_cross_site() -> None:
-    print("http cross-site protection")
-    stub = _StubController()
-    server = make_server(stub, "127.0.0.1", 0, None)
-    host, port = server.server_address[:2]
-    base = f"http://{host}:{port}"
-    import threading
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    def request(method, path, body=None, headers=None):
-        req = urllib.request.Request(base + path, data=body, method=method,
-                                     headers=headers or {})
-        try:
-            with urllib.request.urlopen(req, timeout=5) as response:
-                return response.status
-        except urllib.error.HTTPError as exc:
-            return exc.code
-
-    try:
-        check("GET state allowed", request("GET", "/api/state"), 200)
-        check("text/plain POST refused (no CORS preflight for it)",
-              request("POST", "/api/fan/1", b'{"mode":"off"}',
-                      {"Content-Type": "text/plain"}), 403)
-        check("form-encoded POST refused",
-              request("POST", "/api/fan/1", b'{"mode":"off"}',
-                      {"Content-Type": "application/x-www-form-urlencoded"}), 403)
-        check("foreign Origin refused even with JSON",
-              request("POST", "/api/fan/1", b'{"mode":"off"}',
-                      {"Content-Type": "application/json",
-                       "Origin": "http://evil.example"}), 403)
-        check("cross-site Sec-Fetch-Site refused",
-              request("POST", "/api/reconnect", None,
-                      {"Sec-Fetch-Site": "cross-site"}), 403)
-        check("nothing was applied", stub.calls, [])
-        check("same-origin JSON POST allowed",
-              request("POST", "/api/fan/1", b'{"mode":"off"}',
-                      {"Content-Type": "application/json",
-                       "Origin": f"http://{host}:{port}"}), 200)
-        check("JSON POST without Origin allowed (curl)",
-              request("POST", "/api/fan/1", b'{"mode":"fixed"}',
-                      {"Content-Type": "application/json"}), 200)
-        check("bodiless same-origin POST allowed",
-              request("POST", "/api/reconnect", None,
-                      {"Sec-Fetch-Site": "same-origin"}), 200)
-        check("allowed requests reached the controller", len(stub.calls), 3)
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def _sample(t: float, temp: float = 40.0) -> dict:
@@ -603,90 +534,99 @@ def _sample(t: float, temp: float = 40.0) -> dict:
 
 
 def test_history_persistence() -> None:
+    """V2: a folder with files that only grow, instead of one rewritten file."""
     print("history persistence")
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "state", "history.json")   # directory does not exist yet
+        folder = os.path.join(tmp, "state", "history")       # does not exist yet
         now = time.time()
 
-        history = History(3600, 2.0, path=path)
+        history = History(folder)
         for offset in (-300, -200, -100):
             history.append(_sample(now + offset))
-        check("save creates the directory and file", history.save(), True)
-        check("file exists", os.path.isfile(path), True)
-        check("clean after save", history.save(), True)   # nothing dirty: still fine
+        check("save creates the directory and files", history.save(), True)
+        files = glob.glob(os.path.join(folder, "fine-*.jsonl"))
+        check("file exists", len(files), 1)
+        check("clean after save", history.save(), True)   # nothing new: still fine
 
-        restored = History(3600, 2.0, path=path)
-        check("samples restored", restored.load(), 3)
-        check("restored in order", [round(s["t"] - now) for s in restored.series()], [-300, -200, -100])
+        restored = History(folder)
+        check("samples restored", restored.load() >= 3, True)
+        check("restored in order", [round(s["t"] - now) for s in restored.series()],
+              [-300, -200, -100])
 
         # Samples outside the retention window, from the future, or malformed
         # are dropped on load.
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"version": 1, "samples": [
-                _sample(now - 7200),               # older than the 1 h window
-                _sample(now + 3600),               # clock went backwards
-                {"t": now - 10},                   # missing fields
-                "garbage",
-                _sample(now - 20),
-            ]}, handle)
-        filtered = History(3600, 2.0, path=path)
-        check("stale, future and malformed samples dropped", filtered.load(), 1)
+        with open(files[0], "w", encoding="utf-8") as handle:
+            for item in (_sample(now - 90000),          # older than 24 hours
+                         _sample(now + 3600),           # clock went backwards
+                         {"t": now - 10},               # missing fields
+                         "garbage",
+                         _sample(now - 20)):
+                handle.write(json.dumps(item) + "\n")
+            handle.write("{not json\n")
+        filtered = History(folder)
+        filtered.load()
+        check("stale, future and malformed samples dropped",
+              [round(s["t"] - now) for s in filtered.series()], [-20])
 
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("{not json")
-        broken = History(3600, 2.0, path=path)
+        for path in glob.glob(os.path.join(folder, "*")):
+            with open(path, "wb") as handle:
+                handle.write(b"\xff{not json")
+        broken = History(folder)
         check("corrupt file ignored", broken.load(), 0)
 
         # Persistence off: nothing is written and load is a no-op.
-        off = History(3600, 2.0, path=None)
+        off = History(None)
         off.append(_sample(now))
         check("no path means no write", off.save(), False)
         check("no path means no load", off.load(), 0)
 
         # An unwritable location must not raise: charts are not fan control.
-        unwritable = History(3600, 2.0, path=os.path.join(tmp, "file-not-dir", "x.json"))
+        unwritable = History(os.path.join(tmp, "file-not-dir", "x"))
         with open(os.path.join(tmp, "file-not-dir"), "w", encoding="utf-8") as handle:
             handle.write("")
         unwritable.append(_sample(now))
         check("unwritable path fails quietly", unwritable.save(), False)
 
         # maybe_save honours the interval.
-        paced = History(3600, 2.0, path=path)
+        paced = History(folder)
         paced.append(_sample(now))
         paced.maybe_save(every=3600)
-        check("maybe_save waits for the interval", paced._dirty, True)
+        check("maybe_save waits for the interval", len(paced._fine.pending), 1)
         paced.maybe_save(every=0)
-        check("maybe_save writes once due", paced._dirty, False)
+        check("maybe_save writes once due", len(paced._fine.pending), 0)
 
 
 def test_history_config() -> None:
     print("history config")
     base = cfg.default_config()
-    check("default retention is 7 hours", base["history"]["seconds"], 25200)
+    # V2: 7 days (averaged after 24 hours) instead of 7 hours. The path is no
+    # setting any more, so it cannot be pointed at another file either.
+    check("default retention is 7 days", base["history"]["days"], 7)
     check("persist on by default", base["history"]["persist"], True)
-    check("default file", base["history"]["file"], cfg.DEFAULT_HISTORY_FILE)
 
-    hostile = cfg.normalize({"history": {"save_interval": 1, "file": "  ", "persist": 0}})
+    hostile = cfg.normalize({"history": {"save_interval": 1, "file": "/etc/passwd",
+                                         "persist": 0, "days": 400}})
     check("save interval floored", hostile["history"]["save_interval"], 10.0)
-    check("blank file keeps default", hostile["history"]["file"], cfg.DEFAULT_HISTORY_FILE)
+    check("a path is not accepted", "file" in hostile["history"], False)
     check("persist coerced to bool", hostile["history"]["persist"], False)
+    check("days capped", hostile["history"]["days"], 7)
 
-    # history.file is a path written as root: file-only, never via the API.
+    # storage.command is run as root: file-only, never via the API.
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "config.json")
+        path = os.path.join(tmp, "core.json")
         seeded = cfg.default_config()
-        seeded["history"]["file"] = os.path.join(tmp, "history.json")
-        cfg.save(path, seeded)
+        seeded["storage"]["command"] = "/usr/local/sbin/arcconf"
+        settings.SettingsFile(path).save(seeded)
         controller = Controller(path)
-        updated = controller.update_config({"history": {"file": "/etc/passwd", "seconds": 600}})
-        check("history.file cannot be changed over the API",
-              updated["history"]["file"], os.path.join(tmp, "history.json"))
-        check("other history settings still apply", updated["history"]["seconds"], 600)
+        updated = controller.update_config({"storage": {"command": "/tmp/x", "interval": 60}})
+        check("storage.command cannot be changed over the API",
+              updated["storage"]["command"], "/usr/local/sbin/arcconf")
+        check("other storage settings still apply", updated["storage"]["interval"], 60)
 
 
 def test_history_window() -> None:
     print("history window for zooming")
-    history = History(3600, 2.0)
+    history = History()
     for t in range(1000, 1100, 2):                 # 50 samples, 2 s apart
         history.append(_sample(float(t)))
 
@@ -741,21 +681,57 @@ def test_nics() -> None:
     check("missing sysfs is an empty list", read_nics("/nonexistent/net"), [])
 
 
-def main() -> int:
-    for test in (test_interpolation, test_mix, test_config_normalisation,
-                 test_config_merge, test_arcconf_parsing, test_arcconf_controller_parsing,
-                 test_persistence, test_control_behaviour,
-                 test_hwmon_empty_channel_one, test_emergency_ignores_mix,
-                 test_corrupt_config_does_not_stop_control,
-                 test_http_refuses_cross_site,
-                 test_history_persistence, test_history_config, test_history_window,
-                 test_sensor_naming_and_chart, test_control_temp_in_every_mode,
-                 test_nics):
-        test()
-        print()
-    if FAILURES:
-        print(f"{len(FAILURES)} failure(s):")
-        for failure in FAILURES:
+# --------------------------------------------------------------------------
+# runner
+# --------------------------------------------------------------------------
+
+def _run_one(module: str, name: str) -> tuple[str, float, int, list, str]:
+    """Runs in a process that ends afterwards."""
+    started, output = time.monotonic(), io.StringIO()
+    passed = 0
+    with redirect_stdout(output), redirect_stderr(output):
+        try:
+            getattr(importlib.import_module(module), name)()
+        except Exception:
+            testkit.FAILURES.append(f"{name}: stopped with an error")
+            traceback.print_exc()
+        passed = output.getvalue().count("  ok   ")
+    return (f"{module}.{name}", time.monotonic() - started, passed, list(testkit.FAILURES),
+            output.getvalue())
+
+
+def main(words: list[str]) -> int:
+    folder = os.path.dirname(os.path.abspath(__file__))
+    modules = ["selftest"] + sorted(os.path.basename(path)[:-3]
+                                    for path in glob.glob(os.path.join(folder, "test_*.py")))
+    jobs = [(module, name) for module in modules
+            for name, item in vars(importlib.import_module(module)).items()
+            if name.startswith("test_") and getattr(item, "__module__", "") == module
+            and (not words or any(word in f"{module}.{name}" for word in words))]
+
+    started, checks, failures = time.monotonic(), 0, []
+    # "spawn" gives every test a fresh interpreter, on every system alike.
+    with concurrent.futures.ProcessPoolExecutor(
+            max_workers=max(4, os.cpu_count() or 4), max_tasks_per_child=1,
+            mp_context=multiprocessing.get_context("spawn")) as pool:
+        waiting = [pool.submit(_run_one, *job) for job in jobs]
+        for (module, name), future in zip(jobs, waiting):
+            try:
+                title, seconds, passed, failed, output = future.result(timeout=100)
+            except Exception as exc:
+                title, seconds, passed, output = f"{module}.{name}", 0.0, 0, ""
+                failed = [f"{name}: ended without a result ({type(exc).__name__})"]
+            checks += passed + len(failed)
+            failures += [f"{title}: {item}" for item in failed]
+            print(f"{'FAIL' if failed else 'ok  '} {title:<62} {passed:>4} checks "
+                  f"{seconds:5.1f} s")
+            if failed:
+                print(output)
+
+    print(f"\n{len(jobs)} tests, {checks} checks, {time.monotonic() - started:.1f} s")
+    if failures:
+        print(f"{len(failures)} failure(s):")
+        for failure in failures:
             print(f"  - {failure}")
         return 1
     print("all tests passed")
@@ -763,4 +739,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

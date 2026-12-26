@@ -1,196 +1,250 @@
 #!/usr/bin/env python3
-"""Run the daemon against a simulated Commander Pro.
+"""Runs both processes on a simulated computer. No hardware and no root needed.
 
-Builds a fake sysfs tree that looks like the `corsair-cpro` kernel driver plus a
-`coretemp` host sensor, then points the hwmon backend at it.  Temperatures react
-to the duties the control loop writes, so curves, ramping and hysteresis can all
-be exercised on a laptop with no hardware attached.
+    python3 tools/devsim.py --port 8394
 
-    python3 tools/devsim.py --port 8377
+The temperatures react to the speeds that the program sets. Faults can be
+caused at the start or while it runs, with a second command:
+
+    python3 tools/devsim.py --port 8394 --stop-fan 2 --drop-sensor cpro:temp1
+    python3 tools/devsim.py --at DIR --heat-drive 1=68 --damage-arcconf damaged
+    python3 tools/devsim.py --at DIR --turn-fan 2 --restore-sensor cpro:temp1
+
+DIR is printed at the start. The key for changes is printed as well; it is made
+for this simulation only.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import random
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
-import threading
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, ROOT]
 
-from fanctl import backends, sensors  # noqa: E402
-from fanctl.__main__ import main  # noqa: E402
+from fanctl import config, guard, settings  # noqa: E402
+from machine import Machine, drive_report, fake_arcconf  # noqa: E402
 
-FAN_TYPES = {1: "4pin", 2: "4pin", 3: "3pin", 4: "4pin", 5: None, 6: None}
-# Which fans cool which Commander Pro probe.
-ZONES = {1: [1, 2], 2: [3], 3: [4]}
-# Channel 5 mimics a 2-wire fan; channel 6 is genuinely empty.
-NO_TACH_FANS = {5}
-
-
-def write(path: str, value) -> None:
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(str(value))
+FANS = (1, 2, 3, 4, 5)
+TWO_WIRE = 5                            # has a pwm file and no speed signal
+ZONES = {1: (1, 2), 2: (3,), 3: (4,)}   # which fans cool which probe
+DRIVES = (1, 2, 6, 7)
+MODES = ("", "damaged", "error", "empty", "slow")
 
 
-def build_tree(root: str) -> tuple[str, str]:
-    cpro = os.path.join(root, "hwmon0")
-    host = os.path.join(root, "hwmon1")
-    os.makedirs(cpro, exist_ok=True)
-    os.makedirs(host, exist_ok=True)
+# --------------------------------------------------------------------------
+# faults, in a file that the running simulation reads
+# --------------------------------------------------------------------------
 
-    write(os.path.join(cpro, "name"), "corsair-cpro")
-    for index, kind in FAN_TYPES.items():
-        if kind is None:
-            # Stand-in for a 2-wire fan the controller cannot sense: a writable
-            # pwm attribute but no tach, so no fan*_label and no fan*_input.
-            if index in NO_TACH_FANS:
-                write(os.path.join(cpro, f"pwm{index}"), 0)
-            continue
-        write(os.path.join(cpro, f"fan{index}_label"), f"fan{index} {kind}")
-        write(os.path.join(cpro, f"fan{index}_input"), 0)
-        write(os.path.join(cpro, f"pwm{index}"), 0)
-    for probe in (1, 2, 3):
-        write(os.path.join(cpro, f"temp{probe}_input"), 30000)
-    for slot, millivolts in enumerate((12096, 5040, 3312)):
-        write(os.path.join(cpro, f"in{slot}_input"), millivolts)
-
-    write(os.path.join(host, "name"), "coretemp")
-    write(os.path.join(host, "temp1_label"), "Package id 0")
-    write(os.path.join(host, "temp1_input"), 45000)
-    write(os.path.join(host, "temp2_label"), "Core 0")
-    write(os.path.join(host, "temp2_input"), 44000)
-    return cpro, host
+def add_switches(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("faults")
+    group.add_argument("--stop-fan", type=int, action="append", default=[], metavar="N")
+    group.add_argument("--turn-fan", type=int, action="append", default=[], metavar="N")
+    group.add_argument("--drop-sensor", action="append", default=[], metavar="ID",
+                       help="cpro:tempN or hwmon:coretemp:tempN")
+    group.add_argument("--restore-sensor", action="append", default=[], metavar="ID")
+    group.add_argument("--heat-sensor", action="append", default=[], metavar="ID=C",
+                       help="a fixed temperature; ID= for the normal one again")
+    group.add_argument("--heat-drive", action="append", default=[], metavar="SLOT=C")
+    group.add_argument("--damage-arcconf", choices=MODES, default=None,
+                       help="how the drive controller answers; '' for normal")
+    group.add_argument("--remove-device", action="store_true", default=None,
+                       help="take the fan controller away")
+    group.add_argument("--return-device", action="store_false", dest="remove_device")
 
 
-FAKE_ARCCONF = """#!/usr/bin/env python3
-import os, random, sys
-if sys.argv[1:3] != ["getconfig", "1"]:
-    print("Invalid arguments"); sys.exit(1)
-report = sys.argv[3] if len(sys.argv) > 3 else "PD"
-fixtures = {fixture!r}
-if report not in fixtures:
-    print("Invalid arguments"); sys.exit(1)
-text = open(fixtures[report]).read()
-# Jitter each drive's temperature so the panel visibly updates.
-out = []
-for line in text.splitlines():
-    if "Current Temperature" in line or line.strip().startswith("Current Value"):
-        key, _, _ = line.partition(":")
-        out.append(f"{{key}}: {{random.randint(38, 52)}} deg C")
-    else:
-        out.append(line)
-print("\\n".join(out))
-"""
-
-
-def build_fake_arcconf(root: str) -> str:
-    """Write a stand-in for the arcconf binary that replays a captured report."""
-    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-    fixture = {"PD": os.path.join(here, "arcconf-pd.txt"),
-               "AD": os.path.join(here, "arcconf-ad.txt")}
-    path = os.path.join(root, "fake-arcconf")
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(FAKE_ARCCONF.format(fixture=fixture))
-    os.chmod(path, 0o755)
-    return path
-
-
-def read_int(path: str, fallback: int = 0) -> int:
+def change_faults(folder: str, args) -> dict:
+    path = os.path.join(folder, "faults.json")
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return int(handle.read().strip())
-    except (OSError, ValueError):
-        return fallback
+        with open(path, encoding="utf-8") as handle:
+            faults = json.load(handle)
+    except FileNotFoundError:
+        faults = {"stopped": [], "dropped": [], "heat": {}, "drives": {}, "device": True}
+    faults["stopped"] = sorted((set(faults["stopped"]) | set(args.stop_fan))
+                               - set(args.turn_fan))
+    faults["dropped"] = sorted((set(faults["dropped"]) | set(args.drop_sensor))
+                               - set(args.restore_sensor))
+    for name, items in (("heat", args.heat_sensor), ("drives", args.heat_drive)):
+        for item in items:
+            key, _, value = item.partition("=")
+            if value:
+                faults[name][key] = float(value)
+            else:
+                faults[name].pop(key, None)
+    if args.remove_device is not None:
+        faults["device"] = not args.remove_device
+    settings.write_atomic(path, json.dumps(faults).encode(), sync=False)
+    if args.damage_arcconf is not None:
+        settings.write_atomic(os.path.join(folder, "arcconf-mode"),
+                              args.damage_arcconf.encode(), sync=False)
+    return faults
 
 
-def simulate(cpro: str, host: str, stop: threading.Event) -> None:
-    """First-order thermal model: more airflow pulls each zone toward ambient."""
-    temps = {probe: 30.0 for probe in ZONES}
-    cpu = 45.0
-    load = 0.35
+# --------------------------------------------------------------------------
+# the computer
+# --------------------------------------------------------------------------
 
-    while not stop.is_set():
-        duties = {
-            index: read_int(os.path.join(cpro, f"pwm{index}")) / 255.0 * 100.0
-            for index in FAN_TYPES if FAN_TYPES[index]
-        }
+class Simulation:
+    """More airflow pulls every zone towards the temperature of the room."""
 
-        for index, duty in duties.items():
-            # Rotors take a moment to reach the commanded duty, and stall below ~15%.
-            target_rpm = 0 if duty < 5 else int(300 + duty * 16 + random.uniform(-25, 25))
-            current = read_int(os.path.join(cpro, f"fan{index}_input"))
-            write(os.path.join(cpro, f"fan{index}_input"),
-                  max(0, int(current + (target_rpm - current) * 0.35)))
+    def __init__(self, folder: str, random_load: bool = True):
+        self.folder = folder
+        self.machine = Machine(folder, fans=FANS, probes=ZONES)
+        self.machine.rpm(TWO_WIRE, None)
+        self.machine.remove(self.machine.device, f"fan{TWO_WIRE}_label")
+        self.machine.nvme("hwmon2", "EXAMPLE-NVME-1", 48)
+        self.rpm = {index: 900.0 for index in FANS}
+        self.temps = {probe: 36.0 for probe in ZONES}
+        self.drives = {slot: 38.0 + slot % 3 for slot in DRIVES}
+        self.cpu, self.load, self.random_load = 48.0, 0.3, random_load
+        shutil.copy(os.path.join(HERE, "fixtures", "arcconf-ad.txt"),
+                    os.path.join(folder, "controller.txt"))
+        self.away = os.path.join(folder, "device-away")
+        self.report()
 
-        # A slowly wandering workload drives the heat input.
-        load = min(1.0, max(0.05, load + random.uniform(-0.06, 0.06)))
+    def report(self) -> None:
+        settings.write_atomic(os.path.join(self.folder, "drives.txt"), drive_report(
+            {slot: round(value) for slot, value in self.drives.items()}).encode(), sync=False)
 
+    def step(self, faults: dict) -> None:
+        machine = self.machine
+        if faults["device"] != os.path.exists(machine.device):
+            os.rename(*((self.away, machine.device) if faults["device"]
+                        else (machine.device, self.away)))
+        if self.random_load:
+            self.load = min(1.0, max(0.05, self.load + random.uniform(-0.05, 0.05)))
+        duties = {index: machine.duty(index) if faults["device"] else 60 for index in FANS}
+        for index in FANS:
+            target = 0 if duties[index] < 5 or index in faults["stopped"] else \
+                300 + duties[index] * 16 + random.uniform(-15, 15)
+            self.rpm[index] += (target - self.rpm[index]) * 0.5
+            if index != TWO_WIRE and faults["device"]:
+                machine.rpm(index, 0 if self.rpm[index] < 60 else round(self.rpm[index]))
         for probe, fans in ZONES.items():
-            airflow = sum(duties.get(f, 0.0) for f in fans) / (len(fans) * 100.0)
-            equilibrium = 24.0 + 46.0 * load - 22.0 * airflow
-            temps[probe] += (equilibrium - temps[probe]) * 0.12
-            write(os.path.join(cpro, f"temp{probe}_input"),
-                  int(round(temps[probe] * 1000)))
+            airflow = sum(min(1.0, self.rpm[fan] / 1900) for fan in fans) / len(fans)
+            self.temps[probe] += (26 + 34 * self.load - 16 * airflow - self.temps[probe]) * 0.1
+            name = f"cpro:temp{probe}"
+            if faults["device"]:
+                machine.probe(probe, None if name in faults["dropped"]
+                              else faults["heat"].get(name, self.temps[probe]))
+        self.cpu += (40 + 35 * self.load - self.cpu) * 0.2
+        for number in (1, 2, 3):
+            name = f"hwmon:coretemp:temp{number}"
+            machine.cpu(None if name in faults["dropped"] else
+                        faults["heat"].get(name, self.cpu - number + 1), number)
+        for slot in self.drives:
+            self.drives[slot] = faults["drives"].get(str(slot), 38.0 + slot % 3 + 6 * self.load)
+        self.report()
 
-        cpu += ((38.0 + 45.0 * load) - cpu) * 0.2
-        write(os.path.join(host, "temp1_input"), int(round(cpu * 1000)))
-        write(os.path.join(host, "temp2_input"), int(round((cpu - 1.5) * 1000)))
 
-        stop.wait(1.0)
+def prepare(folder: str, config_path: str | None, port: int, bind: str, name: str | None,
+            interval: float) -> tuple[str, str, str]:
+    """The settings files. Returns (core.json, web.json, the key)."""
+    core_path = config_path or os.path.join(folder, "core.json")
+    cfg, _problem = settings.load_core(core_path)
+    if not settings.SettingsFile(core_path).exists():
+        for index, sensors in {1: ["cpro:temp1"], 2: ["cpro:temp1", "hwmon:coretemp:temp1"],
+                               3: ["arcconf:1:max"], 4: ["cpro:temp3"],
+                               5: ["hwmon:coretemp:temp1"]}.items():
+            cfg["fans"][index - 1]["sensors"] = sensors
+        for index, title in enumerate(("Front", "Processor", "Drive cage", "Rear", "Top"), 1):
+            cfg["fans"][index - 1]["name"] = title
+        cfg["fans"][TWO_WIRE - 1]["two_wire"] = True
+        cfg["fans"][5]["enabled"] = False
+        cfg["sensor_names"] = {"cpro:temp1": "Intake", "cpro:temp3": "Exhaust"}
+        cfg["control"]["interval"] = min(1.0, interval)
+    cfg["storage"].update(command=fake_arcconf(folder), interval=5.0, timeout=5.0)
+    settings.SettingsFile(core_path).save(cfg)
+
+    key, web_path = guard.new_key(), os.path.join(folder, "web.json")
+    web = settings.default_web()
+    web.update(bind=bind, port=port, key_hash=guard.hash_key(key),
+               allowed_names=[name] if name else [])
+    settings.SettingsFile(web_path, 0o640).save(web)
+    return core_path, web_path, key
 
 
-def run() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8377)
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--at", metavar="DIR", help="change the faults of a running simulation")
+    parser.add_argument("--port", type=int, default=8394)
     parser.add_argument("--bind", default="127.0.0.1")
-    parser.add_argument("--config", default=None)
+    parser.add_argument("--allow-name", help="a further name under which the page is opened")
+    parser.add_argument("--config", help="use this core.json and keep it")
+    parser.add_argument("--dir", help="work in this folder and keep it")
+    parser.add_argument("--step", type=float, default=1.0, help="seconds between two steps")
+    parser.add_argument("--quiet-seconds", type=float, default=5.0,
+                        help="no alarm messages for this long after the start")
+    parser.add_argument("--steady", action="store_true", help="a constant load, for page tests")
     parser.add_argument("--log-level", default="info")
+    add_switches(parser)
     args = parser.parse_args()
+    if args.at:
+        print(json.dumps(change_faults(args.at, args)))
+        return 0
 
-    root = tempfile.mkdtemp(prefix="fanctl-sim-")
-    cpro, host = build_tree(root)
-    backends.HWMON_ROOT = root
-    sensors.HWMON_ROOT = root
-    print(f"simulated sysfs at {root}", flush=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    folder = os.path.abspath(args.dir) if args.dir else tempfile.mkdtemp(prefix="fanctl-sim-")
+    os.makedirs(folder, exist_ok=True)
+    simulation = Simulation(folder, not args.steady)
+    change_faults(folder, args)
+    core_path, web_path, key = prepare(folder, args.config, args.port, args.bind,
+                                       args.allow_name, args.step)
+    socket_path = os.path.join(folder, "core.sock")
+    if len(socket_path) > 100:             # the limit of the operating system
+        socket_path = os.path.join(tempfile.mkdtemp(prefix="fs-", dir="/tmp"), "core.sock")
 
-    stop = threading.Event()
-    thread = threading.Thread(target=simulate, args=(cpro, host, stop), daemon=True)
-    thread.start()
-
-    config_path = args.config or os.path.join(root, "config.json")
-
-    # storage.command and history.file cannot be set over the API, so seed
-    # them in the config file exactly the way a real operator would. An
-    # existing --config is kept (curves, sensors, history path), so restarting
-    # the simulator against the same file behaves like restarting the service.
-    from fanctl import config as config_module
-    seeded = config_module.default_config()
-    if args.config:
-        try:
-            seeded = config_module.load(args.config)
-        except RuntimeError as exc:
-            print(f"ignoring unreadable config {args.config}: {exc}", flush=True)
-    seeded["storage"]["command"] = build_fake_arcconf(root)
-    seeded["storage"]["interval"] = 10.0
-    if seeded["history"]["file"] == config_module.DEFAULT_HISTORY_FILE:
-        seeded["history"]["file"] = os.path.join(root, "history.json")
-    seeded["history"]["save_interval"] = min(seeded["history"]["save_interval"], 10.0)
-    config_module.save(config_path, seeded)
-
+    environment = {**os.environ, "PYTHONPATH": ROOT, "PYTHONDONTWRITEBYTECODE": "1"}
+    commands = {
+        "core": ["fanctl.core", "--config", core_path, "--state-dir", folder, "--runtime-dir",
+                 os.path.join(folder, "run"), "--socket", socket_path, "--web-user", "",
+                 "--allow-uid", str(os.getuid()), "--hwmon-root", simulation.machine.root,
+                 "--quiet-seconds", str(args.quiet_seconds), "--log-level", args.log_level],
+        "web": ["fanctl.web", "--config", web_path, "--state-dir", folder, "--socket",
+                socket_path, "--log-level", args.log_level],
+    }
+    children = {}
     try:
-        return main([
-            "--config", config_path,
-            "--bind", args.bind,
-            "--port", str(args.port),
-            "--log-level", args.log_level,
-        ])
+        for name, words in commands.items():
+            children[name] = subprocess.Popen([sys.executable, "-m", *words], env=environment)
+        print(f"folder: {folder}\nkey:    {key}\n"
+              f"page:   http://{args.bind}:{args.port}/\n"
+              f"processes: core {children['core'].pid}, web {children['web'].pid}", flush=True)
+        while True:
+            with open(os.path.join(folder, "faults.json"), encoding="utf-8") as handle:
+                simulation.step(json.load(handle))
+            for name, child in children.items():
+                if child.poll() is not None:
+                    # As systemd would do it.
+                    print(f"{name} ended ({child.returncode}) and is started again", flush=True)
+                    children[name] = subprocess.Popen(
+                        [sys.executable, "-m", *commands[name]], env=environment)
+            time.sleep(args.step)
+    except KeyboardInterrupt:
+        return 0
     finally:
-        stop.set()
+        for child in children.values():
+            child.terminate()
+        for child in children.values():
+            try:
+                child.wait(15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        if not args.dir:
+            shutil.rmtree(folder, ignore_errors=True)
+        if not socket_path.startswith(folder):
+            shutil.rmtree(os.path.dirname(socket_path), ignore_errors=True)
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(main())

@@ -29,6 +29,9 @@ import subprocess
 import threading
 import time
 
+from . import limits
+from .sensors import Sensor
+
 LOG = logging.getLogger("fanctl.arcconf")
 
 # Only these keys are pulled out of each device block. Everything else -- the
@@ -276,23 +279,31 @@ class ArcconfSensors:
 
     The command takes a second or more and talks to the controller, so it must
     not run on the fan control tick. Values are cached and served to the control
-    loop; if a poll stops succeeding the cache is declared stale and the sensors
-    disappear, which makes fans bound to them fall back to the failsafe duty
-    rather than run on a reading from ten minutes ago.
+    loop. After three intervals without a new answer they count as missing.
+
+    One bad answer costs one reading, never the thread: whatever goes wrong in
+    a poll is reported and the next poll takes place. The control loop also
+    checks on every turn that the thread is alive, see `supervise`.
     """
 
-    def __init__(self, config: dict):
+    MISSED_POLLS = 3
+
+    def __init__(self, config: dict, clock=time.monotonic):
         self._lock = threading.Lock()
+        self._clock = clock
         self._config = dict(config)
         self._drives: list[dict] = []
         self._controller: dict = {"model": None, "firmware": None, "sensors": []}
         self._controller_error: str | None = None
-        self._updated: float = 0.0
+        self._updated: float = 0.0             # wall clock, for display
+        self._updated_at: float | None = None  # monotonic, for the age
         self._error: str | None = None
         self._resolved: str | None = None
+        self._ids: dict[str, str] = {}         # serial number -> sensor id
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+        self.restarts = 0
 
     # -- lifecycle --------------------------------------------------------
 
@@ -306,16 +317,25 @@ class ArcconfSensors:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
 
+    def supervise(self) -> None:
+        """Start the thread again if it has ended. Called by the control loop."""
+        if self._thread is None or self._stop.is_set() or self._thread.is_alive():
+            return
+        self.restarts += 1
+        self._fail("the drive readings had stopped and were started again")
+        self.start()
+
     def configure(self, config: dict) -> None:
         with self._lock:
-            was_enabled = self._config.get("enabled")
-            # `command` is deliberately not taken from here; see Controller.
+            changed = {key for key in ("enabled", "controller", "interval")
+                       if self._config.get(key) != config.get(key)}
+            if "controller" in changed:        # the old readings are another card's
+                self._drives, self._updated_at, self._updated = [], None, 0.0
+                self._controller = {"model": None, "firmware": None, "sensors": []}
+                self._ids = {}
             self._config = dict(config)
-        if config.get("enabled") and not was_enabled:
+        if changed:
             self._wake.set()
-
-    def refresh(self) -> None:
-        self._wake.set()
 
     # -- polling ----------------------------------------------------------
 
@@ -325,11 +345,15 @@ class ArcconfSensors:
                 enabled = bool(self._config.get("enabled"))
                 interval = float(self._config.get("interval", 30.0))
             if enabled:
-                self._poll_once()
+                try:
+                    self.poll()
+                except Exception as exc:
+                    LOG.exception("unexpected error while reading the drives")
+                    self._fail(f"unexpected error: {exc}")
             self._wake.wait(timeout=interval if enabled else 10.0)
             self._wake.clear()
 
-    def _poll_once(self) -> None:
+    def poll(self) -> None:
         with self._lock:
             command = self._config.get("command") or "arcconf"
             controller = int(self._config.get("controller", 1))
@@ -378,14 +402,37 @@ class ArcconfSensors:
             LOG.warning("arcconf controller temperatures unavailable: %s", ad_error)
 
         with self._lock:
+            if controller != int(self._config.get("controller", 1)):
+                return                         # changed while the report was running
+            self._name_by_serial(drives)
             self._drives = drives
             self._controller = controller_info
             self._controller_error = ad_error
-            self._updated = time.time()
+            self._updated, self._updated_at = time.time(), self._clock()
             if self._error is not None:
                 LOG.info("arcconf recovered: %d drives, %d controller sensors",
                          len(drives), len(controller_info["sensors"]))
             self._error = None
+
+    def _name_by_serial(self, drives: list[dict]) -> None:
+        """Keep the ids of drives without a slot. Call with the lock held.
+
+        Their ids come from the device number, and the controller numbers the
+        remaining drives again when one fails. As long as the program runs, a
+        serial number keeps the id it had first. Ids with a slot need no help:
+        a slot is a place in the case and stays what it is.
+        """
+        for drive in drives:
+            serial = drive["serial"]
+            if drive["slot"] is not None or not serial:
+                continue
+            if serial not in self._ids:
+                base, number, taken = drive["id"], 2, set(self._ids.values())
+                while drive["id"] in taken:
+                    drive["id"] = f"{base}-{number}"
+                    number += 1
+                self._ids[serial] = drive["id"]
+            drive["id"] = self._ids[serial]
 
     def _run_report(self, resolved: str, command: str, controller: int,
                     report: str, timeout: float) -> tuple[str, str | None]:
@@ -397,23 +444,28 @@ class ArcconfSensors:
             completed = subprocess.run(
                 argv,
                 capture_output=True,
-                text=True,
+                # The report is not always valid UTF-8 (a degree sign in another
+                # encoding, a damaged model name). One such byte must not cost
+                # the whole reading.
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 stdin=subprocess.DEVNULL,
                 cwd="/tmp",           # arcconf drops log files in the cwd
+                env={**os.environ, "LC_ALL": "C"},
                 check=False,
             )
         except FileNotFoundError:
             return "", f"{command} not found"
         except subprocess.TimeoutExpired:
             return "", f"{command} {report} timed out after {timeout:g}s"
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return "", f"cannot run {command}: {exc}"
 
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "").strip().splitlines()
             return "", (f"{command} {report} exited {completed.returncode}"
-                        + (f": {detail[0]}" if detail else ""))
+                        + (f": {detail[0][:200]}" if detail else ""))
         return completed.stdout, None
 
     def _fail(self, message: str) -> None:
@@ -425,105 +477,72 @@ class ArcconfSensors:
 
     # -- readers ----------------------------------------------------------
 
-    def _fresh_drives(self) -> list[dict]:
-        with self._lock:
-            if not self._drives:
-                return []
-            stale_after = float(self._config.get("stale_after", 120.0))
-            if time.time() - self._updated > stale_after:
-                return []
-            return list(self._drives)
+    def _stale(self) -> bool:
+        """True when the last answer is too old. Call with the lock held."""
+        if self._updated_at is None:
+            return False
+        dead = self._thread is not None and not self._thread.is_alive()
+        interval = float(self._config.get("interval", 30.0))
+        return dead or self._clock() - self._updated_at > self.MISSED_POLLS * interval
 
-    def _fresh_controller(self) -> dict:
+    def read(self) -> list[Sensor]:
+        """Every known sensor. `value` is None when the last answer is too old."""
         with self._lock:
-            stale_after = float(self._config.get("stale_after", 120.0))
-            if not self._updated or time.time() - self._updated > stale_after:
-                return {"model": None, "firmware": None, "sensors": []}
-            return dict(self._controller)
-
-    def read_all(self) -> dict[str, float]:
-        """{sensor_id: degrees C} for fresh readings only."""
-        values: dict[str, float] = {}
-        temperatures = []
-        for drive in self._fresh_drives():
-            if drive["temperature"] is None:
-                continue
-            values[drive["id"]] = drive["temperature"]
-            temperatures.append(drive["temperature"])
-        with self._lock:
+            if not self._config.get("enabled"):
+                return []
+            stale = self._stale()
+            drives, card = list(self._drives), list(self._controller["sensors"])
             controller = int(self._config.get("controller", 1))
-        if temperatures:
-            values[f"arcconf:{controller}:max"] = max(temperatures)
 
-        card: list[float] = []
-        for sensor in self._fresh_controller()["sensors"]:
-            if sensor["temperature"] is None:
-                continue
-            values[sensor["id"]] = sensor["temperature"]
-            card.append(sensor["temperature"])
-        if card:
-            values[f"arcconf:{controller}:ctrl:max"] = max(card)
-        return values
-
-    def catalog(self) -> list[dict]:
-        entries = []
-        drives = self._fresh_drives()
+        result: list[Sensor] = []
         for drive in drives:
-            if drive["temperature"] is None:
-                continue
             where = f"Slot {drive['slot']}" if drive["slot"] is not None \
                 else f"Ch{drive['channel']} Dev{drive['device']}"
             path = f" ({drive['path']})" if drive["path"] else ""
-            entries.append({
-                "id": drive["id"],
-                "label": f"Disk · {where}{path}",
-                "source": "storage",
-            })
-        with self._lock:
-            controller = int(self._config.get("controller", 1))
-        if entries:
-            entries.append({
-                "id": f"arcconf:{controller}:max",
-                "label": "Disk · Hottest drive",
-                "source": "storage",
-            })
+            result.append(self._sensor(
+                drive["id"], f"Disk · {where}{path}", "drive",
+                None if stale else drive["temperature"],
+                limits.plausible_limit("drive", drive["temperature_threshold"])))
+        if result:
+            result.append(self._hottest(f"arcconf:{controller}:max", "Disk · Hottest drive",
+                                        "drive", result))
+        chips = [self._sensor(item["id"], f"Controller · {item['label']}", "controller",
+                              None if stale else item["temperature"], None,
+                              f"arcconf:{controller}:ctrl") for item in card]
+        result += chips
+        if len(chips) > 1:
+            result.append(self._hottest(f"arcconf:{controller}:ctrl:max",
+                                        "Controller · Hottest sensor", "controller", chips))
+        return result
 
-        card = self._fresh_controller()["sensors"]
-        for sensor in card:
-            if sensor["temperature"] is None:
-                continue
-            entries.append({
-                "id": sensor["id"],
-                "label": f"Controller · {sensor['label']}",
-                "source": "storage",
-            })
-        if len(card) > 1:
-            entries.append({
-                "id": f"arcconf:{controller}:ctrl:max",
-                "label": "Controller · Hottest sensor",
-                "source": "storage",
-            })
-        return entries
+    @staticmethod
+    def _sensor(name: str, label: str, kind: str, value: float | None,
+                reported: float | None, group: str | None = None) -> Sensor:
+        if value is not None and not limits.plausible_reading(kind, value):
+            value = None
+        return Sensor(name, label, "storage", kind, value, reported, group)
+
+    @staticmethod
+    def _hottest(name: str, label: str, kind: str, sensors: list[Sensor]) -> Sensor:
+        values = [sensor.value for sensor in sensors if sensor.value is not None]
+        return Sensor(name, label, "storage", kind, max(values) if values else None,
+                      judged=False, members=[sensor.id for sensor in sensors])
+
+    def read_all(self) -> dict[str, float]:
+        """{sensor_id: degrees C} for fresh readings only."""
+        return {s.id: s.value for s in self.read() if s.value is not None}
 
     def status(self) -> dict:
         with self._lock:
-            enabled = bool(self._config.get("enabled"))
-            updated = self._updated
-            error = self._error
-            drives = list(self._drives)
-            controller_info = dict(self._controller)
-            controller_error = self._controller_error
-            resolved = self._resolved
-            stale_after = float(self._config.get("stale_after", 120.0))
-        age = (time.time() - updated) if updated else None
-        return {
-            "enabled": enabled,
-            "error": error,
-            "command": resolved,
-            "updated": updated or None,
-            "age": round(age, 1) if age is not None else None,
-            "stale": bool(updated and age is not None and age > stale_after),
-            "drives": drives,
-            "controller": controller_info,
-            "controller_error": controller_error,
-        }
+            age = self._clock() - self._updated_at if self._updated_at is not None else None
+            return {
+                "enabled": bool(self._config.get("enabled")),
+                "error": self._error,
+                "command": self._resolved,
+                "updated": self._updated or None,
+                "age": round(age, 1) if age is not None else None,
+                "stale": self._stale(),
+                "drives": list(self._drives),
+                "controller": dict(self._controller),
+                "controller_error": self._controller_error,
+            }
