@@ -127,7 +127,7 @@ main { padding: 20px; max-width: 1600px; margin: 0 auto; }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr));
   gap: 16px;
 }
 
@@ -197,6 +197,10 @@ details.advanced .row { margin-top: 10px; }
 .curve .now-line { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 3 3; }
 .curve .now-dot { fill: var(--warn); }
 .curve .hint { fill: var(--muted); font-size: 9px; }
+.curve .reach { fill: transparent; cursor: grab; }
+.curve .handle.selected { fill: var(--accent); }
+.curve-buttons { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.curve-buttons button { min-height: 40px; }
 .curve-help { font-size: 11px; color: var(--muted); margin-top: 6px; }
 
 /* ----------------------------------------------------------------- chart */
@@ -256,6 +260,10 @@ dialog h2 { font-size: 15px; margin-bottom: 14px; }
 dialog .row { margin-bottom: 12px; }
 dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .hint-text { font-size: 12px; color: var(--muted); margin-top: -4px; }
+dialog footer .spacer { flex: 1; }
+dialog .rule { border: none; border-top: 1px solid var(--line); margin: 18px 0; }
+.field.fit { flex: 0 0 auto; }
+.limit-row .field:first-child { align-self: center; }
 
 .toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
@@ -400,4 +408,24 @@ table.disks .bar > i.low { background: var(--warn); }
 .sensor-row .default-hint {
   font-size: 11px; color: var(--muted); margin-top: 2px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- phones */
+
+.banner { white-space: pre-line; }
+
+@media (max-width: 700px) {
+  header { gap: 10px; padding: 10px 12px; }
+  header .spacer { display: none; }
+  main { padding: 12px; }
+  .card { padding: 12px; }
+  .row { flex-wrap: wrap; }
+  .row > .field { flex-basis: 120px; }
+  .row > .field.fit { flex-basis: auto; }
+  .limit-row > .field:first-child { flex-basis: 100%; }
+  .chart-head { flex-wrap: wrap; }
+  .chip { white-space: normal; }
+  dialog footer { flex-wrap: wrap; }
+  .sensor-row { flex-wrap: wrap; }
+  .sensor-row .name { flex-basis: 100%; }
 }

@@ -731,6 +731,10 @@ def main(words: list[str]) -> int:
                   f"{seconds:5.1f} s")
             if failed:
                 print(output)
+            else:
+                # What could not be tested here must be visible.
+                print("".join(f"     {line.strip()}\n" for line in output.splitlines()
+                              if line.startswith("  skip ")), end="")
 
     shutil.rmtree(place, ignore_errors=True)
     print(f"\n{len(jobs)} tests, {checks} checks, {time.monotonic() - started:.1f} s")

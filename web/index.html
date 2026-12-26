@@ -34,7 +34,6 @@
       <span class="tag" id="storage-state">—</span>
       <div class="spacer"></div>
       <span class="muted-note" id="storage-age"></span>
-      <button id="btn-storage-refresh">Refresh now</button>
     </div>
     <p class="banner inline" id="storage-error" hidden></p>
     <div class="card-strip" id="controller-strip" hidden>
@@ -102,7 +101,7 @@
   <div id="sensor-rows"></div>
   <footer>
     <button id="sensors-reset">Reset all names</button>
-    <div class="spacer" style="flex:1"></div>
+    <div class="spacer"></div>
     <button id="sensors-close" class="primary">Done</button>
   </footer>
 </dialog>
@@ -146,22 +145,15 @@
     </div>
   </div>
 
-  <hr style="border:none;border-top:1px solid var(--line);margin:18px 0">
+  <hr class="rule">
 
-  <div class="row">
-    <div class="field">
-      <label for="set-interval">Poll interval (s)</label>
-      <input type="number" id="set-interval" min="0.5" max="60" step="0.5">
-    </div>
-    <div class="field">
-      <label for="set-backend">Device backend</label>
-      <select id="set-backend">
-        <option value="auto">auto</option>
-        <option value="hwmon">hwmon (kernel driver)</option>
-        <option value="liquidctl">liquidctl (USB HID)</option>
-      </select>
-    </div>
-  </div>
+  <h2>Temperature limits</h2>
+  <div id="limit-rows"></div>
+  <p class="hint-text">
+    From the first value there is a message, from the second one the fans that
+    follow the sensor run at 100 %. Leave a field empty for the automatic value,
+    which is derived from the limit that the device itself reports.
+  </p>
 
   <div class="row">
     <div class="field">
@@ -169,45 +161,78 @@
       <input type="number" id="set-failsafe" min="20" max="100" step="1">
     </div>
     <div class="field">
-      <label for="set-emerg-temp">Emergency temp (°C)</label>
-      <input type="number" id="set-emerg-temp" min="30" max="120" step="1">
+      <label for="set-stall">A fan counts as stopped after</label>
+      <select id="set-stall">
+        <option value="10">10 seconds</option>
+        <option value="30">30 seconds</option>
+        <option value="60">60 seconds</option>
+      </select>
     </div>
     <div class="field">
-      <label for="set-emerg-duty">Emergency duty (%)</label>
-      <input type="number" id="set-emerg-duty" min="50" max="100" step="1">
+      <label for="set-history">History (days)</label>
+      <input type="number" id="set-history" min="1" max="7" step="1">
     </div>
   </div>
   <p class="hint-text">
-    Failsafe applies when a fan's sensors go missing, and on service shutdown.
-    Emergency overrides the curve the moment a fan's own sensors reach the limit.
+    The failsafe duty is the least that a fan runs at when a sensor it follows
+    is missing, and when the service ends.
   </p>
 
   <div class="row">
     <div class="field">
-      <label><input type="checkbox" id="set-exit-failsafe"> Apply failsafe duty when the service stops</label>
+      <label><input type="checkbox" id="set-email"> Send alarms by e-mail to the administrator of the server</label>
     </div>
-  </div>
-
-  <div class="row">
-    <div class="field">
-      <label for="set-history">History retained (s)</label>
-      <input type="number" id="set-history" min="60" max="86400" step="60">
-    </div>
-    <div class="field">
-      <label for="set-reassert">Re-assert duties every (s)</label>
-      <input type="number" id="set-reassert" min="0" max="3600" step="5">
-    </div>
+    <button type="button" id="btn-mail-test">Send a test</button>
   </div>
 
   <p class="hint-text">
-    Listen address and port live in the config file and need a service restart:
-    <code id="listen-info"></code>
+    Address, port and key can only be changed on the server, with the command
+    <code>corsair-fanctl</code>. This page listens on <code id="listen-info"></code>.
   </p>
 
   <footer>
-    <button id="btn-reconnect">Reconnect device</button>
-    <div class="spacer" style="flex:1"></div>
+    <button type="button" id="btn-lock" hidden>Lock this device</button>
+    <div class="spacer"></div>
     <button id="settings-close">Done</button>
+  </footer>
+</dialog>
+
+<dialog id="key-dialog">
+  <form method="dialog" id="key-form">
+    <h2>Enter the key</h2>
+    <p class="hint-text">
+      Everybody can see this page. Changing something needs the key that was
+      created on the server.
+    </p>
+    <div class="row">
+      <div class="field">
+        <label for="key-input">Key</label>
+        <input type="password" id="key-input" autocomplete="current-password" spellcheck="false">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label><input type="checkbox" id="key-remember"> Remember this device for 180 days</label>
+      </div>
+    </div>
+    <p class="banner inline" id="key-error" role="alert" hidden></p>
+    <footer>
+      <button type="button" id="key-cancel">Cancel</button>
+      <button type="submit" id="key-ok" class="primary">Unlock</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="conflict-dialog">
+  <h2>The settings were changed elsewhere</h2>
+  <p class="hint-text">
+    Somebody has saved other settings since you began to change them here.
+    Saving yours replaces all settings by what this page shows.
+  </p>
+  <footer>
+    <button type="button" id="conflict-cancel">Back</button>
+    <button type="button" id="conflict-theirs">Load the new settings</button>
+    <button type="button" id="conflict-mine" class="primary">Save mine</button>
   </footer>
 </dialog>
 

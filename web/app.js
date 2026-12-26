@@ -29,9 +29,9 @@ const MAX_FAVORITES = 10;
 /* ------------------------------------------------------------------ state */
 
 const state = {
-  token: null,
   snapshot: null,
   config: null,        // locally edited copy
+  revision: null,      // the saved settings that the copy is based on
   dirty: false,
   cards: new Map(),    // fan index -> refs
   catalogKey: '',
@@ -62,29 +62,81 @@ function saveHidden() {
   try { localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden])); } catch (_) { /* optional */ }
 }
 
-function initToken() {
-  const fromUrl = new URLSearchParams(location.search).get('token');
-  if (fromUrl) {
-    localStorage.setItem('fanctl-token', fromUrl);
-    history.replaceState(null, '', location.pathname);
-  }
-  state.token = localStorage.getItem('fanctl-token');
+/** Version 1 kept its password in the browser. It is not needed any more. */
+function forgetOldToken() {
+  try { localStorage.removeItem('fanctl-token'); } catch (_) { /* optional */ }
+  if (location.search) history.replaceState(null, '', location.pathname);
 }
 
 async function api(path, options = {}) {
-  const headers = Object.assign({}, options.headers);
-  if (state.token) headers['X-Auth-Token'] = state.token;
-  if (options.body) headers['Content-Type'] = 'application/json';
-
-  const response = await fetch(path, Object.assign({}, options, { headers }));
+  const request = Object.assign({}, options);
+  if (request.method && request.method !== 'GET') {
+    request.headers = { 'Content-Type': 'application/json' };
+  }
+  const response = await fetch(path, request);
   const text = await response.text();
   let payload = null;
   try { payload = text ? JSON.parse(text) : null; } catch (_) { /* non-JSON */ }
 
+  if (response.status === 401 && path !== '/api/unlock') {
+    // The first change on this device, or the session has ended.
+    if (!await askForKey()) throw new Error('Nothing was changed: the key is needed');
+    return api(path, options);
+  }
   if (!response.ok) {
-    throw new Error((payload && payload.error) || `HTTP ${response.status}`);
+    const error = new Error((payload && payload.error) || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
   }
   return payload;
+}
+
+/* -------------------------------------------------------------------- key */
+
+let keyQuestion = null;       // several requests share one question
+
+/** Resolves to true once the key was accepted, to false when cancelled. */
+function askForKey() {
+  if (keyQuestion) return keyQuestion;
+  const dialog = document.getElementById('key-dialog');
+  const input = document.getElementById('key-input');
+  const problem = document.getElementById('key-error');
+  const button = document.getElementById('key-ok');
+  let accepted = false;
+  input.value = '';
+  problem.hidden = true;
+
+  document.getElementById('key-form').onsubmit = async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      await api('/api/unlock', {
+        method: 'POST',
+        body: JSON.stringify({
+          key: input.value, remember: document.getElementById('key-remember').checked,
+        }),
+      });
+      accepted = true;
+      dialog.close();
+    } catch (err) {
+      problem.textContent = err.message;
+      problem.hidden = false;
+      input.select();
+    } finally {
+      button.disabled = false;
+    }
+  };
+  document.getElementById('key-cancel').onclick = () => dialog.close();
+  keyQuestion = new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      input.value = '';
+      keyQuestion = null;
+      resolve(accepted);
+    }, { once: true });
+  });
+  dialog.showModal();
+  input.focus();
+  return keyQuestion;
 }
 
 /* ----------------------------------------------------------- theme + accent */
@@ -136,13 +188,31 @@ function chartPalette() {
     ? PALETTE_LIGHT : PALETTE_DARK;
 }
 
-/** Persist just the ui section. Safe as a partial PUT: the server merges. */
+/** Save one section at once. It cannot undo what others have changed, because
+ *  the server leaves everything else alone; so when the settings have changed
+ *  in the meantime, it is simply sent again for the new ones. */
+async function savePart(changes) {
+  let base = state.snapshot.revision;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const saved = await api('/api/config', {
+        method: 'PUT', body: JSON.stringify(Object.assign({}, changes, { revision: base })),
+      });
+      // Unsaved changes on this page stay based on what they were based on.
+      if (state.revision === base) state.revision = saved.revision;
+      state.snapshot.revision = saved.revision;
+      return;
+    } catch (err) {
+      if (err.status !== 409 || attempt === 3) throw err;
+      base = (await api('/api/config')).revision;
+    }
+  }
+}
+
 async function saveUi(changes) {
   Object.assign(state.config.ui, changes);
   try {
-    await api('/api/config', {
-      method: 'PUT', body: JSON.stringify({ ui: state.config.ui }),
-    });
+    await savePart({ ui: changes });
   } catch (err) {
     toast(err.message, true);
   }
@@ -157,12 +227,20 @@ const el = (tag, attrs = {}, ...children) => {
   for (const [key, value] of Object.entries(attrs)) {
     if (key === 'class') node.className = value;
     else if (key === 'text') node.textContent = value;
+    // Not as an attribute: the content policy forbids styles in the markup.
+    else if (key === 'style') node.style.cssText = value;
     else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
     else if (value !== null && value !== undefined) node.setAttribute(key, value);
   }
   for (const child of children) if (child) node.append(child);
   return node;
 };
+
+/** Show a number with a small unit behind it. */
+function showValue(node, value, unit) {
+  if (value === null) node.replaceChildren('—');
+  else node.replaceChildren(value, el('small', { text: unit }));
+}
 
 let toastTimer = null;
 function toast(message, isError = false) {
@@ -200,6 +278,7 @@ class CurveEditor {
     this.height = 190;
     this.pad = { l: 28, r: 10, t: 10, b: 22 };
     this.drag = null;
+    this.selected = null;      // the point that the button removes
 
     this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.svg.setAttribute('viewBox', `0 0 ${this.width} ${this.height}`);
@@ -246,6 +325,7 @@ class CurveEditor {
         return;
       }
       this.drag = Number(handleIndex);
+      this.select(this.drag);
       // Capture keeps the drag alive if the cursor leaves the small SVG box.
       try { this.svg.setPointerCapture(event.pointerId); } catch (_) { /* optional */ }
       event.target.classList.add('dragging');
@@ -258,7 +338,31 @@ class CurveEditor {
     const points = this.points;
     points.push([Math.round(temp), Math.round(duty)]);
     points.sort((a, b) => a[0] - b[0]);
+    this.select(null);
     this.commit();
+  }
+
+  select(index) {
+    this.selected = index;
+    this.svg.querySelectorAll('.handle').forEach((node, i) => {
+      node.classList.toggle('selected', i === index);
+    });
+    if (this.onSelect) this.onSelect(index);
+  }
+
+  /** The button for screens without a mouse: a point in the widest gap. */
+  addPoint() {
+    const points = this.points;
+    const edges = [[TMIN, points[0][1]], ...points, [TMAX, points[points.length - 1][1]]];
+    let widest = 1;
+    for (let i = 2; i < edges.length; i++) {
+      if (edges[i][0] - edges[i - 1][0] > edges[widest][0] - edges[widest - 1][0]) widest = i;
+    }
+    const [a, b] = [edges[widest - 1], edges[widest]];
+    if (b[0] - a[0] < 2 || points.length >= 24) { toast('There is no room for another point', true); return; }
+    points.splice(widest - 1, 0, [Math.round((a[0] + b[0]) / 2), Math.round((a[1] + b[1]) / 2)]);
+    this.commit();
+    this.select(widest - 1);
   }
 
   onPointerMove(event) {
@@ -279,10 +383,12 @@ class CurveEditor {
 
   onPointerUp(event) {
     if (this.drag === null) return;
+    const moved = this.drag;
     this.drag = null;
     this.svg.querySelectorAll('.dragging').forEach((n) => n.classList.remove('dragging'));
     try { this.svg.releasePointerCapture(event.pointerId); } catch (_) { /* already gone */ }
     this.commit();
+    this.select(moved);
   }
 
   removePoint(index) {
@@ -292,6 +398,7 @@ class CurveEditor {
       return;
     }
     points.splice(index, 1);
+    this.select(null);
     this.commit();
   }
 
@@ -361,11 +468,14 @@ class CurveEditor {
     }
 
     points.forEach((point, index) => {
+      const place = { cx: this.x(point[0]), cy: this.y(point[1]) };
       const handle = make('circle', {
-        class: 'handle', cx: this.x(point[0]), cy: this.y(point[1]), r: 5.5,
+        class: index === this.selected ? 'handle selected' : 'handle', r: 5.5, ...place,
       });
-      handle.dataset.point = index;
-      this.svg.append(handle);
+      // An invisible circle on top gives a finger something to hold.
+      const reach = make('circle', { class: 'reach', r: 14, ...place });
+      reach.dataset.point = index;
+      this.svg.append(handle, reach);
     });
   }
 }
@@ -377,11 +487,14 @@ const REASONS = {
   off: ['off', ''],
   stopped: ['stopped (below threshold)', ''],
   disabled: ['not controlled', ''],
-  test: ['test override', 'warn'],
+  test: ['fan test', 'warn'],
+  manual: ['manual speed', 'warn'],
+  raised: ['faster: another fan has stopped', 'warn'],
+  stalled: ['has stopped', 'bad'],
   starting: ['starting…', ''],
   'no-sensors': ['no sensor selected → failsafe', 'warn'],
-  'sensors-unavailable': ['sensor lost → failsafe', 'bad'],
-  emergency: ['EMERGENCY — over temp', 'bad'],
+  'sensors-unavailable': ['sensor missing → not slower', 'bad'],
+  emergency: ['too hot → full speed', 'bad'],
 };
 
 /* -------------------------------------------------------------- fan cards */
@@ -436,7 +549,7 @@ function buildFanCard(index) {
     el('div', { class: 'field' }, el('label', { text: 'Mode' }), refs.mode),
     el('div', { class: 'field' }, el('label', { text: 'Controlled' }),
       el('label', {}, refs.enabled, document.createTextNode(' enabled'))),
-    el('div', { class: 'field', style: 'flex:0 0 auto' }, refs.identify),
+    el('div', { class: 'field fit' }, refs.identify),
   ));
 
   refs.fixedRow = el('div', { class: 'row' });
@@ -458,10 +571,25 @@ function buildFanCard(index) {
   refs.curveWrap = el('div', { class: 'curve' });
   refs.editor = new CurveEditor(index, null);
   refs.curveWrap.append(refs.editor.svg);
-  refs.curveWrap.append(el('div', {
-    class: 'curve-help',
-    text: 'Drag a point to move it · click the graph to add one · right-click a point to delete',
-  }));
+  refs.addPoint = el('button', {
+    type: 'button', class: 'curve-add', text: 'Add point', onclick: () => refs.editor.addPoint(),
+  });
+  refs.removePoint = el('button', {
+    type: 'button', class: 'curve-remove', text: 'Remove point', disabled: 'disabled',
+    onclick: () => refs.editor.removePoint(refs.editor.selected),
+  });
+  refs.pointText = el('span', { class: 'muted-note' });
+  refs.editor.onSelect = (at) => {
+    refs.removePoint.disabled = at === null;
+    const point = at === null ? null : fanConfig(index).curve[at];
+    refs.pointText.textContent = point ? `${point[0]}° → ${point[1]} %` : '';
+  };
+  refs.curveWrap.append(
+    el('div', { class: 'curve-buttons' }, refs.addPoint, refs.removePoint, refs.pointText),
+    el('div', {
+      class: 'curve-help',
+      text: 'Drag a point to move it. Touch or click a point to select it.',
+    }));
   card.append(refs.curveWrap);
 
   refs.sensors = el('div', { class: 'sensor-list' });
@@ -505,15 +633,23 @@ function buildFanCard(index) {
     refs.force_mode.append(el('option', { value, text: label }));
   }
 
+  refs.two_wire = el('input', {
+    type: 'checkbox',
+    onchange: () => { fanConfig(index).two_wire = refs.two_wire.checked; markDirty(); },
+  });
+
   const advanced = el('details', { class: 'advanced' }, el('summary', { text: 'Advanced' }));
   advanced.append(
     el('div', { class: 'row' },
       el('div', { class: 'field' }, el('label', { text: 'Fan type' }), refs.force_mode),
       el('div', { class: 'field' }, el('p', {
         class: 'hint-text',
-        text: 'Override only if a fan is not detected. 2-wire fans have no tach '
-            + 'wire, so they never report RPM and often read as empty.',
+        text: 'Override only if a fan is not detected.',
       })),
+    ),
+    el('div', { class: 'row' },
+      el('div', { class: 'field' }, el('label', {}, refs.two_wire, document.createTextNode(
+        ' 2-wire fan: it has no speed signal, so do not report it as stopped'))),
     ),
     el('div', { class: 'row' },
       numberField('min_duty', 'Min duty %', { min: '0', max: '100', step: '1' }),
@@ -587,11 +723,13 @@ function syncCard(index) {
     refs[key].value = fan[key];
   }
   refs.force_mode.value = fan.force_mode || '';
+  refs.two_wire.checked = fan.two_wire;
   refs.stop_below.value = fan.stop_below === null ? '' : fan.stop_below;
 
   refs.curveWrap.hidden = fan.mode !== 'curve';
   refs.sensorBlock.hidden = fan.mode !== 'curve';
   refs.fixedRow.hidden = fan.mode !== 'fixed';
+  refs.editor.select(null);
   refs.editor.render();
 }
 
@@ -611,7 +749,9 @@ function updateLive(snapshot) {
   }
 
   const banner = document.getElementById('banner');
-  const notice = snapshot.error || snapshot.warning;
+  // An alarm says it in full; the two other fields are for what is no alarm.
+  const notice = snapshot.alarms.map((alarm) => alarm.text).join('\n')
+    || snapshot.error || snapshot.warning;
   banner.hidden = !notice;
   if (notice) banner.textContent = notice;
 
@@ -629,7 +769,8 @@ function updateLive(snapshot) {
     const connected = info ? info.connected : false;
 
     refs.card.classList.toggle('disconnected', !connected);
-    refs.type.textContent = connected ? (info.type || 'connected') : 'not connected';
+    refs.type.textContent = !connected ? 'not connected'
+      : fanState.two_wire ? '2-wire fan' : (info.type || 'connected');
     refs.type.className = info && info.note ? 'tag bad' : 'tag';
     refs.type.title = (info && info.note) || '';
     refs.note.textContent = (info && info.note) || '';
@@ -639,12 +780,10 @@ function updateLive(snapshot) {
     refs.reason.textContent = reasonText;
     refs.reason.className = `tag ${reasonClass}`;
 
-    refs.rpm.innerHTML = fanState.rpm === null || fanState.rpm === undefined
-      ? '—' : `${fanState.rpm}<small> rpm</small>`;
-    refs.dutyValue.innerHTML = `${fanState.duty.toFixed(0)}<small>%</small>` +
-      (fanState.override ? ' <small>(test)</small>' : '');
-    refs.temp.innerHTML = fanState.control_temp === null
-      ? '—' : `${fanState.control_temp.toFixed(1)}<small>°C</small>`;
+    showValue(refs.rpm, fanState.rpm === undefined ? null : fanState.rpm, ' rpm');
+    showValue(refs.dutyValue, fanState.duty.toFixed(0), '%');
+    showValue(refs.temp,
+      fanState.control_temp === null ? null : fanState.control_temp.toFixed(1), '°C');
     refs.dutyBar.style.width = `${fanState.duty}%`;
 
     refs.editor.setNow(fanState.control_temp, fanState.duty);
@@ -661,21 +800,18 @@ function updateLive(snapshot) {
 /* ---------------------------------------------------------------- storage */
 
 function tempClass(drive) {
-  const limit = drive.temperature_threshold;
-  if (!limit || drive.temperature === null) return '';
-  // Warn at 80% of the controller's own threshold, alarm at 90%.
-  if (drive.temperature >= limit * 0.9) return 'hot';
-  if (drive.temperature >= limit * 0.8) return 'warm';
+  const limit = state.snapshot.limits.drive;
+  if (drive.temperature === null) return '';
+  if (drive.temperature >= limit.full) return 'hot';
+  if (drive.temperature >= limit.warn) return 'warm';
   return '';
 }
 
-/* The HBA has no published thermal limit the way a drive does, so these
- * thresholds are fixed rather than derived: Adaptec rates these cards for an
- * ASIC junction well above 70C, and inlet ambient should never be near it. */
 function controllerChipClass(temp) {
+  const limit = state.snapshot.limits.controller;
   if (temp === null || temp === undefined) return 'chip';
-  if (temp >= 80) return 'chip hot';
-  if (temp >= 70) return 'chip warm';
+  if (temp >= limit.full) return 'chip hot';
+  if (temp >= limit.warn) return 'chip warm';
   return 'chip';
 }
 
@@ -732,7 +868,7 @@ function updateStorage(storage) {
     stateTag.textContent = 'unavailable';
     stateTag.className = 'tag bad';
   } else if (storage.stale) {
-    stateTag.textContent = 'stale → sensors dropped';
+    stateTag.textContent = 'old values → fans not slower';
     stateTag.className = 'tag bad';
   } else {
     stateTag.textContent = `${drives.length} drive${drives.length === 1 ? '' : 's'}`;
@@ -1204,18 +1340,41 @@ function soloSeries(key, keys) {
 
 function openSettings() {
   const control = state.config.control;
-  document.getElementById('set-interval').value = control.interval;
-  document.getElementById('set-backend').value = control.backend;
   document.getElementById('set-failsafe').value = control.failsafe_duty;
-  document.getElementById('set-emerg-temp').value = control.emergency_temp;
-  document.getElementById('set-emerg-duty').value = control.emergency_duty;
-  document.getElementById('set-exit-failsafe').checked = control.apply_failsafe_on_exit;
-  document.getElementById('set-reassert').value = control.reassert_seconds;
-  document.getElementById('set-history').value = state.config.history.seconds;
+  document.getElementById('set-stall').value = control.stall_seconds;
+  document.getElementById('set-history').value = state.config.history.days;
+  document.getElementById('set-email').checked = state.config.alarms.email;
+  document.getElementById('btn-lock').hidden = !state.snapshot.auth.unlocked;
+  renderLimits();
   document.getElementById('listen-info').textContent =
     `${state.config.http.bind}:${state.config.http.port}`;
   renderAppearance();
   document.getElementById('settings').showModal();
+}
+
+/** One row for each kind of device that this server has. */
+function renderLimits() {
+  const rows = Object.entries(state.snapshot.limits).filter(([, limit]) => limit.count);
+  document.getElementById('limit-rows').replaceChildren(...rows.map(([kind, limit]) => {
+    const chosen = state.config.limits[kind];
+    const field = (key, title) => {
+      const input = el('input', {
+        type: 'number', id: `limit-${kind}-${key}`, min: '35', step: '1',
+        max: limit.reported === null ? '120' : String(limit.reported),
+        placeholder: String(limit[key]),
+        value: chosen[key] === null ? '' : String(chosen[key]),
+        oninput: () => {
+          chosen[key] = input.value === '' ? null : Number(input.value);
+          markDirty();
+        },
+      });
+      return el('div', { class: 'field' },
+        el('label', { for: `limit-${kind}-${key}`, text: title }), input);
+    };
+    return el('div', { class: 'row limit-row' },
+      el('div', { class: 'field', text: limit.name }),
+      field('warn', 'Message from (°C)'), field('full', 'Full speed from (°C)'));
+  }));
 }
 
 function renderAppearance() {
@@ -1432,7 +1591,7 @@ async function renameSensor(id, raw) {
   state.config.sensor_names = names;
   // A partial PUT: the server merges, so this cannot disturb fan settings.
   try {
-    await api('/api/config', { method: 'PUT', body: JSON.stringify({ sensor_names: names }) });
+    await savePart({ sensor_names: names });
   } catch (err) {
     toast(err.message, true);
     return;
@@ -1460,7 +1619,7 @@ function bindSensorsDialog() {
     // Replacing the whole map is what clears it: a merge of {} would be a no-op.
     state.config.sensor_names = {};
     try {
-      await api('/api/config', { method: 'PUT', body: JSON.stringify({ sensor_names: {} }) });
+      await savePart({ sensor_names: {} });
       toast('Sensor names reset');
     } catch (err) {
       toast(err.message, true);
@@ -1476,45 +1635,76 @@ function bindSettings() {
       markDirty();
     });
   };
-  bind('set-interval', (t) => { state.config.control.interval = Number(t.value); });
-  bind('set-backend', (t) => { state.config.control.backend = t.value; });
   bind('set-failsafe', (t) => { state.config.control.failsafe_duty = Number(t.value); });
-  bind('set-emerg-temp', (t) => { state.config.control.emergency_temp = Number(t.value); });
-  bind('set-emerg-duty', (t) => { state.config.control.emergency_duty = Number(t.value); });
-  bind('set-exit-failsafe', (t) => { state.config.control.apply_failsafe_on_exit = t.checked; });
-  bind('set-reassert', (t) => { state.config.control.reassert_seconds = Number(t.value); });
-  bind('set-history', (t) => { state.config.history.seconds = Number(t.value); });
+  bind('set-stall', (t) => { state.config.control.stall_seconds = Number(t.value); });
+  bind('set-history', (t) => { state.config.history.days = Number(t.value); });
+  bind('set-email', (t) => { state.config.alarms.email = t.checked; });
 
   document.getElementById('settings-close').onclick = () =>
     document.getElementById('settings').close();
   document.getElementById('btn-settings').onclick = openSettings;
-  document.getElementById('btn-reconnect').onclick = async () => {
+  document.getElementById('btn-mail-test').onclick = async () => {
     try {
-      await api('/api/reconnect', { method: 'POST' });
-      toast('Reconnecting…');
+      await api('/api/alarms/test', { method: 'POST' });
+      toast('The test message is on its way');
     } catch (err) { toast(err.message, true); }
   };
+  document.getElementById('btn-lock').onclick = async () => {
+    try {
+      await api('/api/lock', { method: 'POST' });
+      document.getElementById('btn-lock').hidden = true;
+      toast('Locked. The next change needs the key.');
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+/** Show settings that came from the server, and forget local changes. */
+function adoptConfig(config, revision) {
+  state.config = deepCopy(config);
+  delete state.config.revision;
+  state.revision = revision;
+  clearDirty();
+  for (let i = 1; i <= FAN_COUNT; i++) { syncCard(i); renderSensorList(i); }
 }
 
 async function applyChanges() {
   try {
     const saved = await api('/api/config', {
-      method: 'PUT', body: JSON.stringify(state.config),
+      method: 'PUT',
+      body: JSON.stringify(Object.assign({}, state.config, { revision: state.revision })),
     });
-    state.config = saved;
-    clearDirty();
-    for (let i = 1; i <= FAN_COUNT; i++) { syncCard(i); renderSensorList(i); }
+    adoptConfig(saved, saved.revision);
     toast('Saved');
   } catch (err) {
-    toast(err.message, true);
+    if (err.status === 409) document.getElementById('conflict-dialog').showModal();
+    else toast(err.message, true);
   }
+}
+
+function bindConflict() {
+  const dialog = document.getElementById('conflict-dialog');
+  document.getElementById('conflict-cancel').onclick = () => dialog.close();
+  const choose = (keepMine) => async () => {
+    dialog.close();
+    try {
+      const present = await api('/api/config');
+      if (keepMine) {
+        state.revision = present.revision;
+        await applyChanges();
+      } else {
+        adoptConfig(present, present.revision);
+        applyTheme(state.config.ui.theme);
+        toast('The new settings are shown');
+      }
+    } catch (err) { toast(err.message, true); }
+  };
+  document.getElementById('conflict-mine').onclick = choose(true);
+  document.getElementById('conflict-theirs').onclick = choose(false);
 }
 
 function revertChanges() {
   if (!state.snapshot) return;
-  state.config = deepCopy(state.snapshot.config);
-  clearDirty();
-  for (let i = 1; i <= FAN_COUNT; i++) { syncCard(i); renderSensorList(i); }
+  adoptConfig(state.snapshot.config, state.snapshot.revision);
   toast('Reverted');
 }
 
@@ -1525,12 +1715,14 @@ async function poll() {
 
     if (!state.config) {
       state.config = deepCopy(snapshot.config);
+      state.revision = snapshot.revision;
       applyTheme(state.config.ui.theme);
       const container = document.getElementById('fans');
       for (let i = 1; i <= FAN_COUNT; i++) container.append(buildFanCard(i));
       for (let i = 1; i <= FAN_COUNT; i++) { syncCard(i); }
     } else if (!state.dirty) {
       // Adopt changes made elsewhere (another browser, a config file edit).
+      state.revision = snapshot.revision;
       const incoming = JSON.stringify(snapshot.config);
       if (incoming !== JSON.stringify(state.config)) {
         const before = JSON.stringify(state.config.ui);
@@ -1555,9 +1747,7 @@ async function poll() {
   } catch (err) {
     const banner = document.getElementById('banner');
     banner.hidden = false;
-    banner.textContent = err.message.includes('401')
-      ? 'Unauthorized — open this page with ?token=YOUR_TOKEN'
-      : `Cannot reach the service: ${err.message}`;
+    banner.textContent = err.status ? err.message : 'The server cannot be reached.';
   }
 }
 
@@ -1575,8 +1765,9 @@ async function pollHistory() {
 }
 
 function main() {
-  initToken();
+  forgetOldToken();
   bindSettings();
+  bindConflict();
   bindAppearance();
   bindSensorsDialog();
   document.getElementById('btn-apply').onclick = applyChanges;
@@ -1588,12 +1779,6 @@ function main() {
     state.hidden.clear();
     saveHidden();
     drawChart();
-  };
-  document.getElementById('btn-storage-refresh').onclick = async () => {
-    try {
-      await api('/api/storage/refresh', { method: 'POST' });
-      toast('Polling the controller…');
-    } catch (err) { toast(err.message, true); }
   };
   window.addEventListener('resize', () => { hideChartTip(); drawChart(); });
   window.addEventListener('beforeunload', (event) => {
