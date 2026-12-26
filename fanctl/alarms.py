@@ -122,7 +122,9 @@ class Outbox:
         settings.refuse_shared(self.folder)
         settings.refuse_shared(os.path.dirname(self.folder))
         self.limit(self.folder)
-        name = f"{int(time.time() * 1000):014d}-{secrets.token_hex(4)}.json"
+        # The start and the end of an alarm can follow within a millisecond, and
+        # the names decide the order in which they are sent.
+        name = f"{time.time_ns():020d}-{secrets.token_hex(4)}.json"
         body = {"subject": subject, "text": text, "time": time.time(),
                 "host": socket.gethostname()}
         # Prepared next to the folder: the mail service starts as soon as the

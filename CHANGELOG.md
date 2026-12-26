@@ -3,6 +3,75 @@
 All notable changes to this project are documented here.
 This project follows [semantic versioning](https://semver.org/).
 
+## [2.0.0]
+
+Version 2 keeps everything that version 1 could do and makes it fail safely. It
+takes over all settings of version 1, and `corsair-fanctl rollback` returns to
+version 1 with one command.
+
+### Before you update
+- **Changes need a key.** Create it with `corsair-fanctl key --new`. A token of
+  version 1 becomes the key. Reading stays open for everybody at home. Scripts
+  that change something must send the key.
+- **Mark fans without a speed signal**, on the page or with `--two-wire 5` during
+  the installation. Otherwise they are reported as stopped.
+- The page answers only under the address and the name of the host. Allow further
+  names with `corsair-fanctl web --allow-name`.
+- The service is now `corsair-fanctl-core`, with `corsair-fanctl-web` for the
+  page. Ports below 1024 are no longer possible.
+- Removed: `POST /api/reconnect` and `POST /api/storage/refresh`, because both now
+  happen by themselves. The key can no longer be part of an address (`?token=`).
+
+### Cooling
+- A missing sensor never slows a fan down. After 30 seconds the fan runs at the
+  failsafe duty or faster, and there is an alarm.
+- A stopped fan is noticed after 30 seconds (10 or 60, if you prefer). It gets
+  full power to start again, and the other fans run faster.
+- Limits for each kind of device, derived from what the device itself reports,
+  instead of one temperature for everything.
+- A sensor at its limit beats everything else: fixed speeds, fans that are off,
+  manual speeds and the fan test, which is refused while something is hot.
+- A fan at full speed stays there when its sensor fails.
+- Fans that are controlled are never left slower than the failsafe duty, however
+  the program ends.
+- An unreadable answer of the drive controller is skipped and reported. The drive
+  temperatures no longer end with it.
+- Drives keep their names when another one fails or is added.
+- The kernel driver is found under its real name.
+
+### Reliability
+- Two processes: the core without a network, and the page without rights. If the
+  page fails, the fans do not notice.
+- systemd starts the core again if the control loop hangs. `/healthz` answers
+  "ok" only while the loop is really at work.
+- A damaged settings file or a full disk no longer prevents the start: the last
+  good copy is used, and the damaged file is kept.
+- "Saved" appears only once the settings are on the disk.
+- Updates are checked before and after the change, and return to the previous
+  version by themselves.
+
+### Alarms
+- On the page, in the journal with the right severity, by e-mail, and in
+  `/api/state` for Home Assistant. One message at the start and one at the end.
+
+### Page and API
+- A page that has been open for a long time no longer overwrites newer settings.
+  It asks.
+- The page fits on a phone. Curve points can be added and removed with buttons.
+- Requests are checked more strictly, idle connections are closed, and their
+  number is limited. Address, port and key can be changed only on the server.
+- New in `/api/state`: `api`, `alarms`, `limits`, `revision`, `loop_age`, and for
+  each fan `connected`, `stopped`, `two_wire`, `missing` and `until`. All fields
+  of version 1 are still there. Serial numbers of drives need the key.
+- Manual speed with an end, through `POST /api/fan/<n>/override`.
+- History of seven days instead of seven hours. It is written in small additions,
+  which spares the disk.
+
+### Project
+- The optional package liquidctl is pinned with checksums, and the tools of the
+  build are pinned to commits.
+- Tests for the page in a real browser and for the installer.
+
 ## [1.7.1]
 
 ### Changed
