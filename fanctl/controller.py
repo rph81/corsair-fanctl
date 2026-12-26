@@ -284,14 +284,16 @@ class Controller:
             self._description = description
             self._error = None
             self._written.clear()
+            controlled = {f["index"] for f in self.config["fans"] if f["enabled"]}
             for index, fan in self._fans.items():
                 fan.reset()
                 if not self._was_connected:
                     # Continue from what the fan does now. If the device does
                     # not tell, start from the failsafe duty and come down.
                     duty = backend.current_duty(index)
-                    fan.duty = duty if duty is not None else float(
-                        self.config["control"]["failsafe_duty"])
+                    if duty is None and index in controlled:
+                        duty = float(self.config["control"]["failsafe_duty"])
+                    fan.duty = duty or 0.0
             self._was_connected = True
         LOG.info("connected via %s backend", backend.name)
         return True

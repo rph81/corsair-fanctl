@@ -18,6 +18,7 @@ import io
 import json
 import multiprocessing
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -710,6 +711,9 @@ def main(words: list[str]) -> int:
             and (not words or any(word in f"{module}.{name}" for word in words))]
 
     started, checks, failures = time.monotonic(), 0, []
+    # Everything the tests write lands in one folder that is deleted at the end.
+    place = tempfile.mkdtemp(prefix="ft-")
+    os.environ["TMPDIR"] = place
     # "spawn" gives every test a fresh interpreter, on every system alike.
     with concurrent.futures.ProcessPoolExecutor(
             max_workers=max(4, os.cpu_count() or 4), max_tasks_per_child=1,
@@ -728,6 +732,7 @@ def main(words: list[str]) -> int:
             if failed:
                 print(output)
 
+    shutil.rmtree(place, ignore_errors=True)
     print(f"\n{len(jobs)} tests, {checks} checks, {time.monotonic() - started:.1f} s")
     if failures:
         print(f"{len(failures)} failure(s):")
