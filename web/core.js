@@ -1,6 +1,6 @@
 /* What every page needs: the state, reading, changing and a few texts. */
 
-import { button, dialog, h, server, ServerError, setLook, toast } from './neu.js';
+import { button, dialog, encryptedAddress, h, server, ServerError, setLook, toast } from './neu.js';
 
 export const state = {
   snapshot: null,          // the last answer of /api/state
@@ -19,6 +19,7 @@ export const app = { go() {}, render() {}, poll() {} };
 
 export const link = server({
   keyText: 'Anyone at home can view this page. Changing a fan needs the key. It is made on the server with “sudo corsair-fanctl key --new”.',
+  elsewhere: () => encryptedAddress(state.snapshot?.auth),
   onaccess: (open) => { if (state.snapshot) state.snapshot.auth.unlocked = open; },
 });
 

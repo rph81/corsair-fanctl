@@ -13,6 +13,10 @@ takes over all settings of version 1, and `corsair-fanctl rollback
 - **Changes need a key.** Create it with `corsair-fanctl key --new`. A token of
   version 1 becomes the key. Reading stays open for everybody at home. Scripts
   that change something must send the key.
+- **Changes use a second, encrypted address**, `https://<host>:8900/`. The key is not
+  accepted at the plain one, so nobody can read it on the network. The plain
+  address stays for viewing and for Home Assistant. Each browser warns once about
+  the certificate, because the server makes it itself.
 - **Mark fans without a speed signal**, on the page or with `--two-wire 5` during
   the installation. Otherwise they are reported as stopped.
 - The page answers only under the address and the name of the host. Allow further
@@ -56,6 +60,7 @@ takes over all settings of version 1, and `corsair-fanctl rollback
 ### Alarms
 - On the page, in the journal with the right severity, by e-mail, and in
   `/api/state` for Home Assistant. One message at the start and one at the end.
+- A warning is sent when it lasts a minute, a serious fault at once.
 
 ### Page and API
 - A page that has been open for a long time no longer overwrites newer settings.

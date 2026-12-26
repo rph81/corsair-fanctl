@@ -449,6 +449,9 @@ class Installation:
     def install(self, args) -> None:
         before = self.present()
         say(f"installing version {__version__}; present: {self.title(before)}")
+        if not self.computer.run("openssl", "version", quiet=True):
+            raise Failed("openssl is missing. It makes the certificate of the encrypted address. "
+                         "Install it with: apt install openssl")
         found = self.driver()
         # Asked before anything changes. A new version must not lose what the
         # present one has.
@@ -489,6 +492,16 @@ class Installation:
         print(f"\n  Page:      http://THIS-SERVER:{web['port']}/\n"
               f"  Log:       journalctl -u {CORE} -u {WEB} -f\n"
               "  Commands:  corsair-fanctl --help")
+        end = time.monotonic() + min(15.0, self.computer.wait)
+        while not answer.get("secure_port") and time.monotonic() < end:
+            time.sleep(0.5)
+            _status, answer = self.computer.ask(self.address(self.present()) + "/healthz")
+        if answer.get("secure_port"):
+            print(f"  Changes:   https://THIS-SERVER:{answer['secure_port']}/    encrypted; the "
+                  "browser warns once")
+        else:
+            warn(f"The encrypted address does not work, so nothing can be changed on the page. "
+                 f"See: journalctl -u {WEB}")
         if not web["key_hash"]:
             print("  Next:      corsair-fanctl key --new    creates the key for changes")
         if before:

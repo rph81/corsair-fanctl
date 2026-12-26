@@ -19,7 +19,7 @@ import os
 import subprocess
 import sys
 
-from . import __version__, config, core, guard, settings
+from . import __version__, certificate, config, core, guard, settings
 
 WEB_SERVICE = "corsair-fanctl-web.service"
 
@@ -70,11 +70,14 @@ def web(args) -> None:
     present = load_web(args.config_dir)
     changed = dict(present, allowed_names=list(present["allowed_names"]),
                    frame_ancestors=list(present["frame_ancestors"]))
-    if args.port is not None:
-        if not settings.LOWEST_PORT <= args.port <= 65535:
-            raise Problem(f"The port must be between {settings.LOWEST_PORT} and 65535. "
-                          "Lower ones are reserved for root.")
-        changed["port"] = args.port
+    for name, port in (("port", args.port), ("tls_port", args.tls_port)):
+        if port is not None:
+            if not settings.LOWEST_PORT <= port <= 65535:
+                raise Problem(f"The port must be between {settings.LOWEST_PORT} and 65535. "
+                              "Lower ones are reserved for root.")
+            changed[name] = port
+    if changed["port"] == changed["tls_port"]:
+        raise Problem("The page and its encrypted address need two different ports.")
     if args.bind is not None:
         changed["bind"] = args.bind
     for name in args.allow_name:
@@ -88,12 +91,15 @@ def web(args) -> None:
         changed["frame_ancestors"] = [item for item in args.frame_ancestor if item]
     if changed != present:
         save_web(args.config_dir, changed)
-        if (changed["port"], changed["bind"]) != (present["port"], present["bind"]):
+        if any(changed[name] != present[name] for name in ("port", "tls_port", "bind")):
             restart(args)
     if args.quiet:
         return
     shown = dict(changed, key_hash="set" if changed["key_hash"] else "not set")
     print(json.dumps(shown, indent=2))
+    digits = certificate.fingerprint(args.state_dir)
+    print("\nCertificate of the encrypted address (SHA-256):\n    "
+          + (certificate.show(digits) if digits else "none yet; the service makes it at its start"))
 
 
 def restart(args) -> None:
@@ -159,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--config-dir", default=settings.DEFAULT_DIR, help=argparse.SUPPRESS)
+    parser.add_argument("--state-dir", default=settings.WEB_STATE, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     item = commands.add_parser("key", help="the key for changes")
@@ -166,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
     item.set_defaults(run=key)
 
     item = commands.add_parser("web", help="address, port and names of the page")
-    item.add_argument("--port", type=int)
+    item.add_argument("--port", type=int, help="for viewing")
+    item.add_argument("--tls-port", type=int, help="encrypted, for changes")
     item.add_argument("--bind", help="listen on this address only; 0.0.0.0 for all")
     item.add_argument("--allow-name", action="append", default=[], metavar="NAME",
                       help="a further name under which the page may be opened")

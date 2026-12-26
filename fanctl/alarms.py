@@ -22,6 +22,7 @@ from . import settings
 LOG = logging.getLogger("fanctl.alarm")
 
 QUIET_SECONDS = 180.0      # no messages right after the start
+WARN_SECONDS = 60.0        # a warning is told only when it lasts; a serious fault at once
 OFTEN = 3                  # an alarm that starts this often ...
 OFTEN_SECONDS = 3600.0     # ... within this time ...
 SETTLE_SECONDS = 600.0     # ... ends only after this long without the fault
@@ -53,7 +54,7 @@ class Alarms:
                     starts = self._starts.setdefault(name, deque(maxlen=OFTEN))
                     starts.append(now)
                     alarm = self._active[name] = {
-                        "since": self._wall(), "told": None, "mailed": False, "worst": "warn",
+                        "since": self._wall(), "from": now, "told": None, "mailed": False, "worst": "warn",
                         "often": len(starts) == OFTEN and now - starts[0] < OFTEN_SECONDS}
                 alarm.update(level=fault["level"], text=fault["text"], fan=fault.get("fan"),
                              gone_at=None)
@@ -72,6 +73,8 @@ class Alarms:
 
             if now >= self._quiet_until:
                 for alarm in self._active.values():
+                    if alarm["worst"] == "warn" and now - alarm["from"] < WARN_SECONDS:
+                        continue           # a short peak
                     # A warning that becomes serious is news; nothing else is.
                     if alarm["told"] is None or (alarm["told"], alarm["worst"]) == ("warn", "bad"):
                         self._tell(alarm)

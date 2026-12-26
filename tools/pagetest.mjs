@@ -85,8 +85,31 @@ const rename = async (page, name) => {
 };
 const enter = async (page, key) => { await asks(page, 'Unlock changes'); await page.fill('dialog input', key); await page.press('Unlock', 'dialog'); };
 
+/* ---- the key is entered on the encrypted page only ---- */
+async function encrypted(browser, sim) {
+  const secure = new URL(sim.url); secure.protocol = 'https:'; secure.port = Number(secure.port) + 100;
+  const page = await visit(browser, sim, { width: 390, height: 844, touch: true });
+  // The program sees this browser on its own computer. Let it answer as for another device.
+  await page.run(`{const real=window.fetch;window.fetch=async(...a)=>{const r=await real(...a);if(!String(a[0]).includes('api/state'))return r;const s=await r.json();s.auth.private=false;s.auth.secure_port=window.away?null:${secure.port};return new Response(JSON.stringify(s),{status:200,headers:{'Content-Type':'application/json'}})}}`);
+  await page.until("import('./core.js').then(m=>m.state.snapshot?.auth.private===false)", 'the answer for another device');
+  await page.click('#lock'); await asks(page, 'Changes need the encrypted page');
+  check('the way to the encrypted page', await page.run("document.querySelector('dialog a.go').href"), secure.href.replace(/\/$/, '') + '/' + new URL(await page.run('location.href')).hash);
+  await page.fits('the way to the encrypted page, 390 pixels'); await page.picture('phone-encrypted');
+  await page.press('Only view', 'dialog'); await closed(page);
+  await page.run('window.away=true'); await page.until("import('./core.js').then(m=>m.state.snapshot?.auth.secure_port===null)", 'the lost address');
+  await page.click('#lock'); await asks(page, 'Changes need the encrypted page');
+  check('no way that leads nowhere', await page.run("document.querySelectorAll('dialog a').length"), 0);
+  await page.press('Only view', 'dialog'); await closed(page);
+  const safe = await visit(browser, { ...sim, url: secure.href }, { width: 390, height: 844, touch: true });
+  await safe.click('#lock'); await enter(safe, sim.key); await closed(safe);
+  await safe.until("document.getElementById('lock').innerText === 'Unlocked'", 'the unlocked encrypted page');
+  check('the encrypted page is unlocked', await safe.run('location.protocol'), 'https:');
+  check('and nothing is blocked there', safe.wrong(), []);
+}
+
 /* ---- every page fits, on a phone and on a computer; faults are visible ---- */
 async function looks(browser, sim) {
+  await encrypted(browser, sim);
   const phone = await visit(browser, sim, { width: 390, height: 844, touch: true }), wide = await visit(browser, sim, { width: 1280, height: 850, dark: true });
   for (const name of PAGES) {
     await Promise.all([phone.go(name), wide.go(name)]);

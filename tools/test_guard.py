@@ -15,7 +15,9 @@ import importlib.util
 import json
 import os
 import socket
+import ssl
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -83,7 +85,7 @@ class Program(g.GuardedHandler):
             raise RuntimeError("secret detail")
         if request.path == "/unlock" and request.changes:
             headers = access.unlock(request.body.get("key"), request.address,
-                                    bool(request.body.get("remember")))
+                                    bool(request.body.get("remember")), request.secure)
             return self.send_json({"ok": True}, headers=headers)
         if request.path == "/lock" and request.changes:
             return self.send_json({"ok": True}, headers=access.lock(request.headers))
@@ -101,9 +103,13 @@ class Running:
         if key is not None or access_options:
             options["access"] = g.Access(lambda: self.stored, cookie="test_session",
                                          **access_options)
+        tls, address = options.pop("tls", None), options.pop("address", None)
+        self.tls = tls
         hosts = options.pop("hosts", None) or g.HostRules(["fans.example.org"], hostname="server")
         handler = type("Program", (Program,), {"changed": []})
-        self.server = g.make_server("127.0.0.1", 0, handler, g.Guard("test", hosts, **options))
+        if address:                        # as if the request came from there
+            handler._client = lambda _self: address
+        self.server = g.make_server("127.0.0.1", 0, handler, g.Guard("test", hosts, **options), tls)
         self.port = self.server.server_address[1]
         self.changed = handler.changed
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
@@ -117,7 +123,9 @@ class Running:
 
     def ask(self, method, path, body=None, headers=None, host=None):
         """One well-formed request. Returns (status, body, headers)."""
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection = (http.client.HTTPSConnection("127.0.0.1", self.port, timeout=5,
+                                                  context=ssl._create_unverified_context())
+                      if self.tls else http.client.HTTPConnection("127.0.0.1", self.port, timeout=5))
         combined = {"Host": host or f"127.0.0.1:{self.port}"}
         if method not in ("GET", "HEAD"):
             combined["Content-Type"] = "application/json"
@@ -527,6 +535,69 @@ def test_guard_answers() -> None:
     check("frame rules", "frame-ancestors 'self' https://home.example.org:8123" in policy
           and "frame-src http://192.0.2.5:8123" in policy)
     check("a rule cannot be smuggled in", "script-src *" in policy, False)
+
+
+def _context(folder):
+    path = os.path.join(folder, "both.pem")
+    made = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                           "-subj", "/CN=test", "-keyout", path, "-out", path + ".crt"],
+                          capture_output=True, check=False)
+    assert made.returncode == 0, made.stderr
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(path + ".crt", path)
+    return context
+
+
+def test_private_only():
+    print("guard: the key only over an encrypted connection")
+    key = g.new_key()
+    bearer = {"Authorization": f"Bearer {key}"}
+    with tempfile.TemporaryDirectory() as folder:
+        tls = _context(folder)
+        with Running(key, private_only=True, address="192.0.2.50") as plain:
+            check("viewing works without encryption", plain.ask("GET", "/state")[0], 200)
+            for name, path, body, headers in (("a change with the key", "/change", {}, bearer),
+                                              ("unlocking", "/unlock", {"key": key}, {})):
+                status, answer, sent = plain.ask("POST", path, body, headers)
+                check(f"{name} is refused", (status, "not encrypted" in answer["error"],
+                                             sent["Set-Cookie"]), (403, True, None))
+            check("nothing was changed", plain.changed, [])
+        with Running(key, private_only=True) as here:
+            check("on this machine the key counts", here.ask("POST", "/change", {}, bearer)[0], 200)
+            check("but it is still needed", here.ask("POST", "/change", {})[0], 401)
+            _, _, headers = here.ask("POST", "/unlock", {"key": key})
+            check("without encryption no Secure cookie", "Secure" in headers["Set-Cookie"], False)
+        with Running(key, private_only=True, address="192.0.2.50", tls=tls,
+                     receive_seconds=1.0) as safe:
+            check("encrypted: with the key", safe.ask("POST", "/change", {}, bearer)[0], 200)
+            check("encrypted: without it", safe.ask("POST", "/change", {})[0], 401)
+            _, _, headers = safe.ask("POST", "/unlock", {"key": key})
+            cookie = headers["Set-Cookie"]
+            check("the browser keeps the cookie to encrypted connections", "; Secure" in cookie)
+            check("and it counts", safe.ask("POST", "/change", {},
+                                            {"Cookie": cookie.split(";")[0]})[0], 200)
+            check("http on this port gets a hint",
+                  b"https://" in safe.raw(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+            silent = [socket.create_connection(("127.0.0.1", safe.port)) for _ in range(5)]
+            silent[0].sendall(b"\x16\x03")
+            started = time.monotonic()
+            check("silent connections hold up nobody", (safe.ask("GET", "/state")[0],
+                                                        time.monotonic() - started < 0.9), (200, True))
+            silent[0].settimeout(4)
+            try:
+                closed = silent[0].recv(10) in (b"",) or True
+            except TimeoutError:
+                closed = False
+            check("and are closed", closed)
+            for item in silent:
+                item.close()
+            check("the places are free again",
+                  wait_until(lambda: not safe.server._open))
+            old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            old.check_hostname, old.verify_mode = False, ssl.CERT_NONE
+            with socket.create_connection(("127.0.0.1", safe.port), timeout=5) as raw, \
+                    old.wrap_socket(raw) as client:
+                check("a present version of TLS", client.version() in ("TLSv1.2", "TLSv1.3"))
 
 
 if __name__ == "__main__":

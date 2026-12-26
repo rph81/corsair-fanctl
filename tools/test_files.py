@@ -378,7 +378,7 @@ def test_alarms_are_told_once() -> None:
         clock.advance(30)
         made.update({})
         clock.advance(30)
-    check("a fault that comes and goes: few messages", len(sent), 5)
+    check("a fault that comes and goes: one message", len(sent), 1)
     clock.advance(300)
     made.update({})
     check("it is still shown", len(made.listing()), 1)
@@ -393,6 +393,28 @@ def test_alarms_are_told_once() -> None:
     clock.advance(200)
     made.update({})
     check("over before the quiet time ended: no message", sent, [])
+
+
+def test_short_peaks_are_no_message() -> None:
+    print("a warning has to last a minute, a serious fault does not")
+    clock, sent = Clock(), []
+    made = alarms.Alarms(lambda subject, text: sent.append(subject), clock, clock, quiet=0)
+    warm = {"temperature:processor": {"level": "warn", "text": "It is getting hot: 86°."}}
+    for _ in range(3):
+        made.update(warm)
+        clock.advance(20)
+        made.update({})
+        clock.advance(900)
+    check("a peak of 20 seconds: no message", sent, [])
+    made.update(warm)
+    check("but it is shown at once", len(made.listing()), 1)
+    clock.advance(61)
+    made.update(warm)
+    check("after a minute: one message", sent, ["It is getting hot: 86°"])
+    made.update({})
+    sent.clear()
+    made.update({"device": {"level": "bad", "text": "Not reached."}})
+    check("a serious fault: at once", sent, ["Not reached"])
 
 
 def test_severity_in_the_journal() -> None:
@@ -415,8 +437,12 @@ def test_severity_in_the_journal() -> None:
     alarms.LOG.addHandler(Keep())
     alarms.LOG.propagate = False
     alarms.LOG.setLevel(logging.DEBUG)
-    made = alarms.Alarms(None, Clock(), Clock(), quiet=0)
-    made.update({"a": {"level": "warn", "text": "a"}, "b": {"level": "bad", "text": "b"}})
+    clock = Clock()
+    made = alarms.Alarms(None, clock, clock, quiet=0)
+    faults = {"a": {"level": "warn", "text": "a"}, "b": {"level": "bad", "text": "b"}}
+    made.update(faults)
+    clock.advance(61)
+    made.update(faults)
     made.update({})
     check("alarms carry theirs", sorted(seen), ["ERROR", "INFO", "INFO", "WARNING"])
 

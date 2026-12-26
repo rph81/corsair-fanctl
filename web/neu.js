@@ -452,14 +452,28 @@ async function request(method, path, body, timeout = 10000) {
   } finally { clearTimeout(timer); }
 }
 
+/** Where changes are made, from what the program says about this connection; see `elsewhere` below. */
+export const encryptedAddress = (access) => (!access || access.private !== false ? undefined
+  : access.secure_port ? `https://${location.hostname}:${access.secure_port}${location.pathname}${location.search}${location.hash}` : null);
+
 /**
  * Reading and changing. A change that needs the key asks for it once and then goes on.
+ * `elsewhere()` says where changes are made when this address is not encrypted:
+ * undefined here, an address there, null when there is none now.
  * `own()` is tried before the dialog: true when it unlocked, false when it is not to
  * be asked for, undefined when the dialog should ask.
  */
-export function server({ keyText, onaccess = () => {}, own = async () => undefined }) {
+export function server({ keyText, onaccess = () => {}, own = async () => undefined, elsewhere = () => undefined }) {
   let asking = null;
+  const showAddress = (address) => dialog((close) => h('div', { class: 'say' },
+    h('div', { class: 'hd big' }, icon('lock', 26), 'Changes need the encrypted page'),
+    h('p', null, address ? 'This page is not encrypted, so it is only for viewing. The first time, the browser warns about the certificate, because it comes from your own device and not from a public authority. Go on there and enter the key.'
+      : 'This page is not encrypted, so it is only for viewing. The encrypted page cannot be reached now; the log of the program says why.'),
+    h('div', { class: 'chs' }, button('Only view', () => close(false), { class: 'half' }),
+      address ? h('a', { class: 'bt go', href: address, target: window.top === window ? '_self' : '_blank', rel: 'noopener', onclick: () => close(false) }, 'Open it') : null)), 'Changes need the encrypted page');
   const askKey = () => {
+    const address = elsewhere();
+    if (address !== undefined) return asking ||= showAddress(address).then(() => false).finally(() => { asking = null; });
     asking ||= own().then((done) => (done !== undefined ? done : dialog((close) => {
       const field = h('input', { type: 'password', class: 'fld', autocomplete: 'current-password', 'aria-label': 'Key', autofocus: true });
       const problem = h('small', { class: 'cb', role: 'alert' });
@@ -480,6 +494,7 @@ export function server({ keyText, onaccess = () => {}, own = async () => undefin
   return {
     get: (path, timeout) => request('GET', path, undefined, timeout),
     async change(method, path, body) {
+      if (elsewhere() !== undefined) { await askKey(); throw new ServerError(401, 'Nothing was changed.'); }
       try { return await request(method, path, body === undefined ? {} : body); }
       catch (error) {
         if (error.status !== 401) throw error;

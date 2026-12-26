@@ -789,6 +789,13 @@ class Controller:
             reported = min((s.reported for s in found if s.reported is not None), default=None)
             values = [s.value for s in found if s.value is not None]
             warn, full = limits.thresholds(kind, reported, chosen)
+            if kind == "other":
+                # Unlike devices: shown is the one that is nearest to its own limit.
+                near = min((s for s in found if s.value is not None), default=None, key=lambda s:
+                           limits.thresholds(kind, s.reported, chosen)[1] - s.value)
+                if near:
+                    reported, values = near.reported, [near.value]
+                    warn, full = limits.thresholds(kind, reported, chosen)
             result[kind] = {"name": KIND_NAMES[kind], "warn": warn, "full": full,
                             "reported": reported, "now": max(values) if values else None,
                             "count": len(found),

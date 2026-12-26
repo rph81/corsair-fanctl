@@ -18,6 +18,9 @@ What it is responsible for:
 * **Access.** Changes need a key. Only an scrypt hash of it is stored. A
   browser exchanges the key once for a session cookie. Wrong attempts are
   limited per address and overall.
+* **Encryption.** With `private_only`, a key or a session counts only when it
+  came over an encrypted connection or from this machine. On every other
+  connection the program can be viewed, and nothing else.
 * **Limits.** A deadline for receiving a request, a cap on its size, and a
   maximum number of connections in total and per address.
 
@@ -56,6 +59,7 @@ import re
 import secrets
 import socket
 import socketserver
+import ssl
 import sys
 import tempfile
 import threading
@@ -65,7 +69,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-GUARD_VERSION = "1.2"
+GUARD_VERSION = "1.3"
 
 LOG = logging.getLogger("guard")
 
@@ -472,8 +476,12 @@ class Access:
         token = self._cookie_value(headers)
         return self.sessions.until(token, map(self._key_id, self._hashes())) if token else None
 
-    def unlock(self, key, address: str, remember: bool) -> dict:
-        """Exchange the key for a cookie. Returns the headers to send."""
+    def unlock(self, key, address: str, remember: bool, secure: bool = False) -> dict:
+        """Exchange the key for a cookie. Returns the headers to send.
+
+        `secure`: the browser sends the cookie over encrypted connections only.
+        Without it, the unencrypted port of the same host would receive it too.
+        """
         if not isinstance(key, str) or not key.strip():
             raise Refused(400, "Enter the key.")
         stored = self._check(key, address)
@@ -481,6 +489,8 @@ class Access:
         token = self.sessions.open(self._key_id(stored), seconds,
                                    map(self._key_id, self._hashes()))
         cookie = f"{self.cookie}={token}; Path=/; HttpOnly; SameSite=Strict"
+        if secure:
+            cookie += "; Secure"
         if remember:
             cookie += f"; Max-Age={REMEMBER_SECONDS}"
         return {"Set-Cookie": cookie}
@@ -504,7 +514,8 @@ class Guard:
                  max_header: int = 16 * 1024, receive_seconds: float = 15.0,
                  send_seconds: float = 30.0, max_connections: int = 32,
                  max_per_address: int = 16,
-                 content_policy: str | Callable[[], str] | None = None):
+                 content_policy: str | Callable[[], str] | None = None,
+                 private_only: bool = False):
         self.product = product
         self.hosts = hosts or HostRules()
         self.access = access
@@ -512,6 +523,7 @@ class Guard:
         self.receive_seconds, self.send_seconds = receive_seconds, send_seconds
         self.max_connections, self.max_per_address = max_connections, max_per_address
         self._policy = content_policy or content_security_policy()
+        self.private_only = private_only
 
     def security_headers(self) -> dict:
         policy = self._policy() if callable(self._policy) else self._policy
@@ -554,10 +566,13 @@ def _safe_source(text: str) -> bool:
 class Request:
     """One accepted request. `body` is a dict for changes and None otherwise."""
 
-    def __init__(self, method: str, target: str, headers, address: str):
+    def __init__(self, method: str, target: str, headers, address: str, secure: bool = False):
         # HEAD is answered like GET; the handler leaves the body out.
         self.method = "GET" if method == "HEAD" else method
         self.headers, self.address = headers, address
+        # `secure`: encrypted. `private`: nobody on the network can read along.
+        source = _ip(address)
+        self.secure, self.private = secure, secure or bool(source and source.is_loopback)
         parts = urlsplit(target)
         self.path = unquote(parts.path, errors="strict")
         if target.startswith("//") or any(ord(char) < 32 for char in self.path):
@@ -673,7 +688,7 @@ class GuardedHandler(BaseHTTPRequestHandler):
                     raise Refused(404, "Not found.")
         except Refused as refusal:
             self._refuse(refusal)
-        except (TimeoutError, ConnectionError):
+        except (TimeoutError, ConnectionError, ssl.SSLError):
             pass                           # the client went away or was too slow
         except Exception:                  # a fault here must stay in this request
             LOG.exception("error while answering %s %s", self.command,
@@ -697,6 +712,10 @@ class GuardedHandler(BaseHTTPRequestHandler):
         """
         try:
             self.wfile.flush()
+            if isinstance(self.connection, ssl.SSLSocket):
+                # Says that the answer is complete, and waits for the same.
+                self.connection.settimeout(1.0)
+                self.connection = self.connection.unwrap()
             self.connection.shutdown(socket.SHUT_WR)
             deadline, left = time.monotonic() + 1.0, 4 * self.guard.max_body
             while left > 0 and time.monotonic() < deadline:
@@ -750,9 +769,18 @@ class GuardedHandler(BaseHTTPRequestHandler):
         if self.command not in READING + CHANGING:
             raise Refused(405, "Method not allowed.")
         try:
-            request = Request(self.command, self.path, self.headers, self._client())
+            request = Request(self.command, self.path, self.headers, self._client(),
+                              isinstance(self.connection, ssl.SSLSocket))
         except (ValueError, UnicodeError):
             raise Refused(400, "Malformed address.") from None
+        if guard.private_only and not request.private:
+            if request.changes:
+                raise Refused(403, "This address is not encrypted, so it is only for viewing. "
+                                   "Changes are made at the encrypted address (https).")
+            # A key that came this way may have been read by others.
+            for name in ("Authorization", "Cookie", guard.access and guard.access.key_header):
+                if name:
+                    del self.headers[name]
         if request.changes:
             self._check_origin()
             request.body = self._body(length)
@@ -838,8 +866,8 @@ class GuardedServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 32
 
-    def __init__(self, address: tuple, handler, guard: Guard):
-        self.guard = guard
+    def __init__(self, address: tuple, handler, guard: Guard, tls: ssl.SSLContext | None = None):
+        self.guard, self.tls = guard, tls
         self._count_lock = threading.Lock()
         self._open: dict[str, int] = {}
         if ":" in address[0]:
@@ -904,15 +932,45 @@ class GuardedServer(ThreadingHTTPServer):
 
     def _serve(self, request, client_address, network: str) -> None:
         try:
-            self.process_request_thread(request, client_address)
+            if self.tls is not None:
+                request = self._encrypt(request)
+            if request is not None:
+                self.process_request_thread(request, client_address)
         finally:
             self._leave(network)
+
+    def _encrypt(self, request) -> ssl.SSLSocket | None:
+        """In the thread of the connection: a slow client delays nobody else."""
+        try:
+            request.settimeout(self.guard.receive_seconds)
+            if request.recv(1, socket.MSG_PEEK) not in (b"\x16", b""):
+                text = b"This address is encrypted. Begin it with https://\n"
+                request.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\n"
+                                b"Content-Length: %d\r\nConnection: close\r\n\r\n%s"
+                                % (len(text), text))
+                self.shutdown_request(request)
+                return None
+            wrapped = self.tls.wrap_socket(request, server_side=True,
+                                           do_handshake_on_connect=False)
+        except (OSError, ValueError):      # it went away, or was too slow
+            self.shutdown_request(request)
+            return None
+        try:
+            wrapped.do_handshake()         # the time limit is for all of it
+            return wrapped
+        except (OSError, ValueError):      # also a browser that rejects the certificate
+            self.shutdown_request(wrapped)
+            return None
 
     def handle_error(self, request, client_address) -> None:
         LOG.debug("connection from %s ended early", client_address[0], exc_info=True)
 
 
-def make_server(bind: str, port: int, handler: type, guard: Guard) -> GuardedServer:
-    """`handler` is a subclass of `GuardedHandler`; it is bound to `guard`."""
+def make_server(bind: str, port: int, handler: type, guard: Guard,
+                tls: ssl.SSLContext | None = None) -> GuardedServer:
+    """`handler` is a subclass of `GuardedHandler`; it is bound to `guard`.
+
+    With `tls` the server speaks only https.
+    """
     return GuardedServer((bind, port), type("Bound" + handler.__name__, (handler,),
-                                            {"guard": guard}), guard)
+                                            {"guard": guard}), guard, tls)

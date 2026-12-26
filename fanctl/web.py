@@ -6,7 +6,8 @@ It runs as its own user without any special right. Everything about fans is
 asked from the core through a socket; when the core is away, the page says so.
 How requests are checked is the subject of `guard.py`.
 
-Reading is open, changing needs the key:
+Reading is open, changing needs the key. It is accepted only at the encrypted
+address (https, a port of its own) and from this computer itself:
 
     GET  /api/state               everything the page shows
     GET  /api/history             ?range=15m|1h|6h|24h|7d or ?since=&until=&points=
@@ -29,18 +30,19 @@ import os
 import posixpath
 import re
 import signal
+import socket
 import sys
 import threading
 import time
 
 from . import __version__, ipc, nics, service, settings
+from .certificate import Certificate, Encrypted, local_addresses
 from .guard import (Access, Guard, GuardedHandler, HostRules, Refused, Request, Sessions,
                     content_security_policy, make_server)
 
 LOG = logging.getLogger("fanctl.web")
 
 DEFAULT_CONFIG = os.path.join(settings.DEFAULT_DIR, settings.WEB_FILE)
-DEFAULT_STATE = "/var/lib/corsair-fanctl-web"
 WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 STATE_SECONDS = 0.5         # several viewers share one answer of the core
 FRESH_SECONDS = 10.0        # the control loop is alive if its last turn is not older
@@ -74,6 +76,11 @@ class Program:
         self._lock = threading.Lock()
         self._state: dict | None = None
         self._state_at = 0.0
+        self.encrypted: Encrypted | None = None
+
+    @property
+    def secure_port(self) -> int | None:
+        return self.encrypted.port if self.encrypted else None
 
     def ask(self, operation: str, **values) -> dict:
         try:
@@ -100,7 +107,7 @@ class Program:
     def http_settings(self) -> dict:
         """Shown by version 1 as a part of the settings. Without the key hash."""
         web = self.web.current()
-        return {"bind": web["bind"], "port": web["port"]}
+        return {"bind": web["bind"], "port": web["port"], "tls_port": web["tls_port"]}
 
     def nics(self) -> list[dict]:
         return self._nics.status()
@@ -145,7 +152,8 @@ class Handler(GuardedHandler):
         state["config"] = dict(state["config"], http=self.program.http_settings())
         state["nics"] = self.program.nics()
         state["auth"] = {"key_set": self.guard.access.has_key(), "unlocked": unlocked,
-                         "until": self.guard.access.until(request.headers) if unlocked else None}
+                         "until": self.guard.access.until(request.headers) if unlocked else None,
+                         "private": request.private, "secure_port": self.program.secure_port}
         if self.program.web.problem and not state["warning"]:
             state["warning"] = self.program.web.problem
         self.send_json(state)
@@ -184,7 +192,8 @@ class Handler(GuardedHandler):
         elif age > FRESH_SECONDS:
             reason = f"The fan control has not completed a step for {age:.0f} seconds."
         return self.send_json({"ok": reason is None, "reason": reason, "loop_age": age,
-                               "connected": state["connected"], "version": state["version"]},
+                               "connected": state["connected"], "version": state["version"],
+                               "secure_port": self.program.secure_port},
                               503 if reason else 200)
 
     def _file(self, path: str) -> None:
@@ -207,7 +216,8 @@ class Handler(GuardedHandler):
     def _change(self, request: Request, path: str) -> None:
         body, access = request.body or {}, self.guard.access
         if request.method == "POST" and path == "/api/unlock":
-            headers = access.unlock(body.get("key"), request.address, body.get("remember") is True)
+            headers = access.unlock(body.get("key"), request.address,
+                                    body.get("remember") is True, request.secure)
             return self.send_json({"ok": True}, headers=headers)
         if request.method == "POST" and path == "/api/lock":
             return self.send_json({"ok": True}, headers=access.lock(request.headers))
@@ -248,25 +258,37 @@ class Handler(GuardedHandler):
 
 
 def build_server(core: ipc.CoreClient, web: settings.WebSettings, bind: str, port: int,
-                 state_dir: str | None = None, **places):
+                 state_dir: str | None = None, tls_port: int | None = None, **places):
+    """The server for viewing. Its `encrypted` starts and stops the one for changes."""
     program = Program(core, web, **places)
     sessions = Sessions(os.path.join(state_dir, "sessions.json") if state_dir else None)
     access = Access(lambda: web.current()["key_hash"], cookie="fanctl_session",
                     sessions=sessions, key_header="X-Auth-Token", no_key_hint=NO_KEY)
     guard = Guard(product="corsair-fanctl",
                   hosts=HostRules(allowed=lambda: web.current()["allowed_names"]), access=access,
+                  private_only=True,
                   content_policy=lambda: content_security_policy(
                       frame_ancestors=web.current()["frame_ancestors"]))
-    return make_server(bind, port, type("BoundHandler", (Handler,), {"program": program}), guard)
+    handler = type("BoundHandler", (Handler,), {"program": program})
+    server = make_server(bind, port, handler, guard)
+    if state_dir:
+        program.encrypted = Encrypted(
+            Certificate(state_dir, lambda: [socket.gethostname(), *sorted(guard.hosts.own),
+                                            *web.current()["allowed_names"], *local_addresses()]),
+            lambda tls: make_server(bind, tls_port if tls_port is not None
+                                    else web.current()["tls_port"], handler, guard, tls))
+    server.encrypted = program.encrypted
+    return server
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fanctl.web", description="Fan control, web page.")
     parser.add_argument("--config", default=DEFAULT_CONFIG)
-    parser.add_argument("--state-dir", default=DEFAULT_STATE)
+    parser.add_argument("--state-dir", default=settings.WEB_STATE)
     parser.add_argument("--socket", default=ipc.DEFAULT_SOCKET)
     parser.add_argument("--bind", help="instead of the address in the settings")
     parser.add_argument("--port", type=int, help="instead of the port in the settings")
+    parser.add_argument("--tls-port", type=int, help="the same for the encrypted address")
     parser.add_argument("--log-level", default="info",
                         choices=("debug", "info", "warning", "error"))
     parser.add_argument("--version", action="version", version=__version__)
@@ -283,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     server = None
     while server is None and not done.is_set():
         try:
-            server = build_server(ipc.CoreClient(args.socket), web, bind, port, args.state_dir)
+            server = build_server(ipc.CoreClient(args.socket), web, bind, port, args.state_dir,
+                                  args.tls_port)
         except OSError as exc:
             LOG.error("cannot listen on %s port %s: %s", bind, port, exc)
             done.wait(RETRY_SECONDS)
@@ -291,7 +314,11 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=server.serve_forever, name="http", daemon=True).start()
         LOG.info("version %s listens on %s port %s, %s", __version__, bind, server.server_port,
                  "changes need the key" if web.current()["key_hash"] else "no key is set yet")
+        if server.encrypted:
+            server.encrypted.start()
         done.wait()
+        if server.encrypted:
+            server.encrypted.stop()
         server.shutdown()
         server.server_close()
     return 0

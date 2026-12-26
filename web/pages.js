@@ -207,7 +207,7 @@ export function settings() {
     for (const f of fans) if (rpm.has(f.index)) put(rpm.get(f.index), f.two_wire ? 'no speed wire' : isNumber(f.rpm) ? `${Math.round(f.rpm).toLocaleString('en-US')} rpm` : 'no speed signal');
     const { auth } = snapshot, end = auth.until ? new Date(auth.until * 1000) : null;
     lock.set(auth.unlocked);
-    put(access, !auth.key_set ? 'No key has been made yet: sudo corsair-fanctl key --new' : !auth.unlocked ? 'The key is asked for before a change' : end ? `Unlocked until ${day(end)}` : 'Unlocked');
+    put(access, !auth.key_set ? 'No key has been made yet: sudo corsair-fanctl key --new' : auth.private === false ? 'Changes are made on the encrypted page' : !auth.unlocked ? 'The key is asked for before a change' : end ? `Unlocked until ${day(end)}` : 'Unlocked');
     const device = snapshot.device || {}, saved = snapshot.saved ? new Date(snapshot.saved * 1000) : null;
     program.replaceChildren(...facts([['Version', snapshot.version], ['Fan controller', snapshot.connected ? device.device || 'connected' : 'not connected'], ...(device.firmware ? [['Firmware', device.firmware]] : []),
       ...Object.entries(snapshot.volts || {}).map(([rail, volts]) => [`Supply ${rail.replace(/^\+/, '')}`, `${volts.toFixed(2)} V`]),

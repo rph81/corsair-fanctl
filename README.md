@@ -53,7 +53,9 @@ corsair-fanctl key --new
 ```
 
 The last command creates the **key for changes** and shows it once. Keep it in
-your password manager. Then open `http://<address of the host>:8899/`.
+your password manager. Then open `http://<address of the host>:8899/`. Changes are
+made on the encrypted page, `https://<address of the host>:8900/`, see
+[below](#the-key-and-the-network).
 
 Options:
 
@@ -175,11 +177,13 @@ The limits, unless you change them under **Settings**:
 | Kind | Message | Full speed |
 |---|---|---|
 | Drives | 14 °C below the limit that the drive reports | 8 °C below it |
-| Processor | 20 °C below | 12 °C below |
+| Processor | 15 °C below | 12 °C below |
 | NVMe drives | 15 °C below | 8 °C below |
 | Controller card, others | 75 °C | 85 °C |
 
-A limit cannot be set above what the device itself reports.
+A limit cannot be set above what the device itself reports. The page shows a warning
+at once. The journal and the e-mail get it when it lasts a minute, because a
+processor is hot for a moment many times a day. Serious faults are told at once.
 
 These channels are driven by the Commander Pro and not by your mainboard. While
 the program does not run, nothing adjusts them. That is why it leaves the fans at
@@ -248,8 +252,9 @@ turn within the last ten seconds, and otherwise 503 with the reason.
 
 ```bash
 corsair-fanctl key --new                      # a new key; the old one ends
-corsair-fanctl web                            # show address, port and names
-corsair-fanctl web --port 9000
+corsair-fanctl web                            # address, ports, names, certificate
+corsair-fanctl web --port 9000                # for viewing
+corsair-fanctl web --tls-port 9001            # encrypted, for changes
 corsair-fanctl web --bind 192.0.2.10          # listen on this address only
 corsair-fanctl web --allow-name fans.example.org
 corsair-fanctl web --frame-ancestor http://192.0.2.20:8123   # who may embed it
@@ -258,11 +263,23 @@ corsair-fanctl web --frame-ancestor http://192.0.2.20:8123   # who may embed it
 These settings can be changed only on the server and not through the page. Only a
 hash of the key is stored. A new key ends all remembered devices as well.
 
-The page uses plain HTTP, as most devices at home do: the key can be read by
-somebody who listens in on the network when you enter it. It is meant for a home
-network and must not be reachable from the internet. For encryption, put a
-reverse proxy with a certificate in front of it. For access from outside, use a
-VPN, or an SSH tunnel to `127.0.0.1`.
+There are two addresses:
+
+| Address | What it is for |
+|---|---|
+| `http://<host>:8899/` | viewing, also for Home Assistant and other programs. A key is not accepted here. |
+| `https://<host>:8900/` | viewing and changing. What you enter is encrypted. |
+
+*Locked* on the first page leads to the second one. The server makes its
+certificate itself and renews it before it ends. No public authority can vouch for
+a server at home, so each browser warns once. To be sure that it is your server,
+compare the SHA-256 fingerprint in the browser with the one that
+`corsair-fanctl web` shows, then go on. On the server itself, the key is accepted at
+both addresses, for example through an SSH tunnel to `127.0.0.1`.
+
+A reverse proxy on another computer must use the encrypted address, or its visitors
+can only view. The page is meant for a home network and must not be reachable from
+the internet. For access from outside, use a VPN.
 
 ## How it is built
 
@@ -499,13 +516,17 @@ Only `arcconf` is supported today. Other controllers (`storcli`, `perccli`,
 ## HTTP API
 
 Reading is open. Everything that changes something needs the key, JSON as the
-content type, and no page of another site as its origin.
+content type, and no page of another site as its origin. It is accepted at the
+encrypted address, and from the server itself.
 
 ```bash
-curl -X POST http://192.0.2.10:8899/api/fan/3 \
+curl --cacert fan.pem -X POST https://192.0.2.10:8900/api/fan/3 \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"mode": "fixed", "fixed_duty": 35}'
 ```
+
+`fan.pem` is the certificate without its private key. Make it on the server and copy
+it: `openssl x509 -in /var/lib/corsair-fanctl-web/certificate.pem -out fan.pem`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -525,7 +546,7 @@ curl -X POST http://192.0.2.10:8899/api/fan/3 \
 |---|---|
 | 400 | the request is not valid; `error` says what |
 | 401 | the key is missing or wrong |
-| 403 | the request comes from another site, or no key has been created yet |
+| 403 | the address is not encrypted, the request comes from another site, or no key has been created yet |
 | 409 | the settings were changed since this `revision`; read them again |
 | 421 | the page was opened under a name that it does not know |
 | 422 | not possible now, for example a fan test while something is hot |
@@ -547,7 +568,7 @@ passing the raw HID device through means giving the container hardware access
 you probably do not want.
 
 If you want the UI reachable from a container or reverse proxy anyway, proxy to
-the host's port, and allow its name with `corsair-fanctl web --allow-name`.
+the host's encrypted port, and allow its name with `corsair-fanctl web --allow-name`.
 
 ## Troubleshooting
 
@@ -595,6 +616,7 @@ python3 tools/selftest.py               # all tests
 fanctl/
   core.py        the core service        web.py       the web service
   controller.py  the control loop        guard.py     requests, key, sessions
+  certificate.py the encrypted address and its certificate
   curves.py      from temperature to duty  ipc.py     the socket between the two
   limits.py      limits for each kind    settings.py  files that survive a crash
   sensors.py     temperatures of the host  config.py  defaults and valid ranges

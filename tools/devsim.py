@@ -167,7 +167,7 @@ def prepare(folder: str, config_path: str | None, port: int, bind: str, name: st
 
     key, web_path = guard.new_key(), os.path.join(folder, "web.json")
     web = settings.default_web()
-    web.update(bind=bind, port=port, key_hash=guard.hash_key(key),
+    web.update(bind=bind, port=port, tls_port=port + 100, key_hash=guard.hash_key(key),
                allowed_names=[name] if name else [])
     settings.SettingsFile(web_path, 0o640).save(web)
     return core_path, web_path, key
@@ -219,6 +219,7 @@ def main() -> int:
             children[name] = subprocess.Popen([sys.executable, "-m", *words], env=environment)
         print(f"folder: {folder}\nkey:    {key}\n"
               f"page:   http://{args.bind}:{args.port}/\n"
+              f"encrypted: https://{args.bind}:{args.port + 100}/\n"
               f"processes: core {children['core'].pid}, web {children['web'].pid}", flush=True)
         while True:
             with open(os.path.join(folder, "faults.json"), encoding="utf-8") as handle:

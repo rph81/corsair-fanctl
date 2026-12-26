@@ -10,7 +10,7 @@ from __future__ import annotations
 RELEASE = 3.0               # a threshold is left again this far below it
 
 # Distance of (warn, full) below the limit that the device reports.
-_BELOW = {"drive": (14.0, 8.0), "processor": (20.0, 12.0), "nvme": (15.0, 8.0)}
+_BELOW = {"drive": (14.0, 8.0), "processor": (15.0, 12.0), "nvme": (15.0, 8.0)}
 # Fixed thresholds for kinds without a usable limit of their own.
 _FIXED = {"controller": (75.0, 85.0), "other": (75.0, 85.0)}
 # What is assumed when a device of these kinds reports no limit.

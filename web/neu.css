@@ -78,5 +78,5 @@ input[type=color]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cur
 
 /* messages */
 #toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,24px);opacity:0;pointer-events:none;background:var(--n);box-shadow:0 10px 28px rgba(0,0,0,.4);border-radius:22px;padding:12px 22px;font-weight:600;z-index:60;transition:opacity .2s,transform .2s;max-width:calc(100% - 32px)}#toast.on{opacity:1;transform:translate(-50%,0)}#toast.bad{color:var(--bad)}
-.dlg{border:0;border-radius:28px;background:var(--n);color:var(--tx);box-shadow:0 20px 60px rgba(0,0,0,.5);padding:26px 30px;width:min(480px,calc(100% - 32px));max-height:calc(100% - 24px);overflow:auto}.dlg[open],.dlg form{display:grid;gap:16px}.dlg::backdrop{background:rgba(0,0,0,.5)}.dlg .chs .bt{flex:1}.dlg .fld{height:52px;border-radius:26px;font-size:18px}
+.dlg{border:0;border-radius:28px;background:var(--n);color:var(--tx);box-shadow:0 20px 60px rgba(0,0,0,.5);padding:26px 30px;width:min(480px,calc(100% - 32px));max-height:calc(100% - 24px);overflow:auto}.dlg[open],.dlg form,.dlg .say{display:grid;gap:16px}.dlg::backdrop{background:rgba(0,0,0,.5)}.dlg .chs .bt{flex:1}.dlg .fld{height:52px;border-radius:26px;font-size:18px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

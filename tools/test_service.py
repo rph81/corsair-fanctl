@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,8 @@ class Both:
         self.listener.close()
         self.core.stop()
 
+    tls = None                             # set to use https
+
     def __enter__(self):
         return self
 
@@ -77,7 +80,8 @@ class Both:
 
     def ask(self, method: str, path: str, body=None, headers=None, key: str | None = None):
         """(status, decoded answer, headers)"""
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection = (http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, context=self.tls)
+                      if self.tls else http.client.HTTPConnection("127.0.0.1", self.port, timeout=10))
         headers = dict(headers or {})
         if body is not None and not isinstance(body, bytes):
             body = json.dumps(body).encode()
@@ -175,7 +179,8 @@ def test_key() -> None:
         check("the page loads completely without the key", set(page.values()), {200})
         status, state, _ = both.ask("GET", "/api/state")
         check("reading is open", (status, state["auth"]),
-              (200, {"key_set": True, "unlocked": False, "until": None}))
+              (200, {"key_set": True, "unlocked": False, "until": None,
+                    "private": True, "secure_port": None}))
         text = json.dumps(state)
         check("neither key nor hash nor serial numbers in the answer",
               [word for word in (KEY, "scrypt", "key_hash", "EXAMPLE0001") if word in text], [])
@@ -215,6 +220,40 @@ def test_key() -> None:
               (status, "corsair-fanctl key --new" in answer["error"]), (403, True))
 
 
+def test_encrypted_address() -> None:
+    print("the encrypted address (13A)")
+    with Both() as both, tempfile.TemporaryDirectory() as state:
+        plain = build_server(ipc.CoreClient(both.socket), settings.WebSettings(both.web_path),
+                             "127.0.0.1", 0, state, tls_port=0)
+        plain.RequestHandlerClass._client = lambda _self: "192.0.2.50"      # another device
+        threading.Thread(target=plain.serve_forever, daemon=True).start()
+        plain.encrypted.start()
+        try:
+            check("it starts", wait_until(lambda: plain.encrypted.port))
+            both.port = plain.server_port
+            auth = both.ask("GET", "/api/state")[1]["auth"]
+            check("the page is told where", (auth["private"], auth["secure_port"]),
+                  (False, plain.encrypted.port))
+            check("and Home Assistant still reads", both.ask("GET", "/api/state")[0], 200)
+            check("so does a monitor", both.ask("GET", "/healthz")[1]["secure_port"],
+                  plain.encrypted.port)
+            status, answer, _ = both.ask("POST", "/api/fan/1", {"mode": "fixed"}, key=KEY)
+            check("no change over the plain address", (status, "encrypted" in answer["error"]),
+                  (403, True))
+            check("not even the serial numbers",
+                  "EXAMPLE0001" in json.dumps(both.ask("GET", "/api/state", key=KEY)[1]), False)
+            both.port, both.tls = plain.encrypted.port, ssl._create_unverified_context()
+            check("a change over the encrypted one",
+                  both.ask("POST", "/api/fan/1", {"mode": "fixed"}, key=KEY)[0], 200)
+            check("it is there", both.core.config["fans"][0]["mode"], "fixed")
+            check("the page is there too", both.ask("GET", "/")[0], 200)
+        finally:
+            plain.encrypted.stop()
+            plain.shutdown()
+            plain.server_close()
+            both.tls = None
+
+
 def test_settings_over_http() -> None:
     print("settings over HTTP (F11, F12, F+5)")
     with Both() as both:
@@ -241,7 +280,7 @@ def test_settings_over_http() -> None:
         check("nor the program that is started",
               both.core.config["storage"]["command"].endswith("fake-arcconf"))
         check("the address is still shown", both.ask("GET", "/api/config")[1]["http"],
-              {"bind": "0.0.0.0", "port": 8899})
+              {"bind": "0.0.0.0", "port": 8899, "tls_port": 8900})
 
         real = settings.tempfile.mkstemp
 

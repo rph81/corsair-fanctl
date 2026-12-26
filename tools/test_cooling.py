@@ -367,7 +367,7 @@ def test_limits_per_kind() -> None:
                                             ("reported", "warn", "full", "now", "count")],
           [74.0, 60.0, 66.0, 41.0, 2])
     check("processor: from its limit of 100",
-          [limits["processor"][k] for k in ("reported", "warn", "full")], [100.0, 80.0, 88.0])
+          [limits["processor"][k] for k in ("reported", "warn", "full")], [100.0, 85.0, 88.0])
     check("others: fixed", [limits["other"][k] for k in ("warn", "full")], [75.0, 85.0])
     drives(s1=40, s2=67)
     check("67 degrees are too much for a drive", bench.machine.duty(1), 100)

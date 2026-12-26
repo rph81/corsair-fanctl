@@ -29,6 +29,7 @@ from . import config
 LOG = logging.getLogger("fanctl.settings")
 
 DEFAULT_DIR = "/etc/corsair-fanctl"
+WEB_STATE = "/var/lib/corsair-fanctl-web"   # of the web process: devices, certificate
 CORE_FILE, WEB_FILE, OLD_FILE = "core.json", "web.json", "config.json"
 KEEP_DAMAGED = 5
 LOWEST_PORT = 1024                      # the web process does not run as root
@@ -214,6 +215,7 @@ def load_core(path: str) -> tuple[dict, str | None]:
 
 def default_web() -> dict:
     return {"version": 2, "bind": "0.0.0.0", "port": 8899,
+            "tls_port": 8900,              # the encrypted address, where changes are made
             "allowed_names": [],           # further names under which the page is opened
             "frame_ancestors": [],         # sites that may show the page in a frame; empty = any
             "key_hash": None}
@@ -229,6 +231,12 @@ def normalize_web(raw) -> dict:
     port = raw.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
         web["port"] = port
+    port = raw.get("tls_port")
+    if (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+            and port != web["port"]):
+        web["tls_port"] = port
+    else:
+        web["tls_port"] = web["port"] + 1 if web["port"] < 65535 else web["port"] - 1
     for name in ("allowed_names", "frame_ancestors"):
         if isinstance(raw.get(name), list):
             web[name] = [item.strip() for item in raw[name]

@@ -43,7 +43,8 @@ export async function launch(chrome = findChrome()) {
       if (method === 'Log.entryAdded' && params.entry.level === 'error') problems.push(`${params.entry.text} ${params.entry.url || ''}`);
       if (method === 'Runtime.consoleAPICalled' && params.type === 'error') problems.push(params.args.map((a) => a.value ?? a.description).join(' '));
     });
-    await Promise.all([q('Runtime.enable'), q('Page.enable'), q('Log.enable')]);
+    await Promise.all([q('Runtime.enable'), q('Page.enable'), q('Log.enable'), q('Security.enable')]);
+    await q('Security.setIgnoreCertificateErrors', { ignore: true });
     const size = (w, h, mobile = touch) => Promise.all([
       q('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile }), q('Emulation.setTouchEmulationEnabled', { enabled: mobile })]);
     await size(width, height);
