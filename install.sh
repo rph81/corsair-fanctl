@@ -7,6 +7,7 @@
 #   ./install.sh --two-wire 5        fan 5 has no speed signal (also 5,6)
 #   ./install.sh --with-liquidctl    add the way without the kernel driver
 #   ./install.sh --rollback          return to the version before
+#   ./install.sh --version-1         return to version 1, also after several updates
 #
 # The work is done by fanctl/install.py.
 set -eu

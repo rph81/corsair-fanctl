@@ -6,8 +6,8 @@ This project follows [semantic versioning](https://semver.org/).
 ## [2.0.0]
 
 Version 2 keeps everything that version 1 could do and makes it fail safely. It
-takes over all settings of version 1, and `corsair-fanctl rollback` returns to
-version 1 with one command.
+takes over all settings of version 1, and `corsair-fanctl rollback
+--version-1` returns to version 1, also after later updates.
 
 ### Before you update
 - **Changes need a key.** Create it with `corsair-fanctl key --new`. A token of

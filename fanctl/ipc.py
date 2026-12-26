@@ -196,7 +196,7 @@ class CoreServer:
             raise
         finally:
             os.umask(previous)
-        if self._group is not None:
+        if self._group is not None and os.geteuid() == 0:
             os.chown(self._path, -1, self._group, follow_symlinks=False)
         listener.listen(16)
         self._listener = listener

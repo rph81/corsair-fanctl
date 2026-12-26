@@ -60,11 +60,12 @@ async function visit(browser, sim, options) {
     count: (selector) => page.run(`document.querySelectorAll(${JSON.stringify(selector)}).length`),
     text: (selector) => page.run(`document.querySelector(${JSON.stringify(selector)})?.innerText || ''`),
     /** Press the button with these words. */
-    press: async (words, within = 'body') => {
-      await page.run(`(()=>{for(const b of document.querySelectorAll('[data-test]'))delete b.dataset.test;
-        const b=[...document.querySelector(${JSON.stringify(within)}).querySelectorAll('button')].find(b=>b.getClientRects().length&&b.innerText.trim()===${JSON.stringify(words)});if(!b)throw new Error('no button ${words}');b.dataset.test=1})()`);
-      await page.click('[data-test]');
+    press: async (words, within = 'body', tries = 5) => {
+      // A list that is drawn anew just now takes the mark with it.
+      try { await page.mark(words, within); await page.click('[data-test]'); } catch (error) { if (tries < 2) throw error; await pause(150); await page.press(words, within, tries - 1); }
     },
+    mark: (words, within) => page.run(`(()=>{for(const b of document.querySelectorAll('[data-test]'))delete b.dataset.test;
+        const b=[...document.querySelector(${JSON.stringify(within)}).querySelectorAll('button')].find(b=>b.getClientRects().length&&b.innerText.trim()===${JSON.stringify(words)});if(!b)throw new Error('no button ${words}');b.dataset.test=1})()`),
     fill: async (selector, words) => { await page.run(`(()=>{const i=document.querySelector(${JSON.stringify(selector)});i.focus();i.select()})()`); await page.type(words); await page.run('document.activeElement.blur()'); },
     fits: async (name) => {
       check(`${name}: nothing is wider than the screen`, await page.run('document.documentElement.scrollWidth - innerWidth') <= 0);

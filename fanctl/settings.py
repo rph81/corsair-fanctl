@@ -49,7 +49,7 @@ def write_atomic(path: str, data: bytes, mode: int = 0o600, group: int | None = 
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)
             handle.flush()
-            if group is not None:
+            if group is not None and os.geteuid() == 0:     # nobody else may give files away
                 os.fchown(handle.fileno(), -1, group)
             os.fchmod(handle.fileno(), mode)
             if sync:

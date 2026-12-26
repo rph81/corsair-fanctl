@@ -44,8 +44,6 @@ SERVICES = (CORE, WEB, MAIL)
 ALL_UNITS = SERVICES + ("corsair-fanctl-alert.service",)
 OLD_SERVICE = "corsair-fanctl.service"
 OLD_NAME = "version-1"
-# What version 1 has put into PREFIX.
-OLD_FILES = ("fanctl", "web", "tools", "venv", "README.md", OLD_NAME)
 CONTENT = ("bin", "fanctl", "web", "systemd", "install.sh", "uninstall.sh", "README.md",
            "CHANGELOG.md", "LICENSE", "requirements-liquidctl.txt")
 OLD_STATE_SECONDS = 5.0
@@ -197,7 +195,7 @@ class Installation:
         say("adding liquidctl, the way without the kernel driver")
         folder = os.path.join(self.prefix, release)
         python = self.computer.python
-        for module, package in (("venv", "python3-venv"), ("crcmod", "python3-crcmod"),
+        for module, package in (("ensurepip", "python3-venv"), ("crcmod", "python3-crcmod"),
                                 ("docopt", "python3-docopt"), ("smbus", "python3-smbus")):
             if not self.computer.run(python, "-I", "-c", f"import {module}", quiet=True):
                 raise Failed(f"{package} is missing. Install all that is needed with: apt install "
@@ -380,7 +378,7 @@ class Installation:
         if again:
             raise Failed(f"{self.title(before)} was put back but does not work either: {again}. "
                          "The fans stay at a safe speed. See: journalctl -n 100")
-        raise Failed(f"{self.title(before)} is at work again. The reason: {problem}. "
+        raise Failed(f"{self.title(before)} is at work again. The reason: {problem.rstrip('.')}. "
                      f"See: journalctl -u {CORE} -u {WEB} -n 100")
 
     def title(self, version: str | None) -> str:
@@ -389,18 +387,11 @@ class Installation:
         return "version 1" if version == OLD_NAME else f"version {version.split('/')[-1]}"
 
     def tidy(self) -> None:
-        """Keeps the version in use and the one before."""
+        """Keeps the version in use, the one before, and always version 1."""
         kept = {self.linked("current"), self.linked("previous")}
         for path in glob.glob(os.path.join(self.prefix, "releases", "*")):
             if f"releases/{os.path.basename(path)}" not in kept:
                 shutil.rmtree(path)
-        if OLD_NAME not in kept and self.linked("current") and self.linked("previous"):
-            for name in OLD_FILES:
-                path = os.path.join(self.prefix, name)
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                elif os.path.lexists(path):
-                    os.unlink(path)
 
     # -- the tasks --------------------------------------------------------
 
@@ -476,7 +467,12 @@ class Installation:
         self.report(before)
 
     def report(self, before: str | None) -> None:
-        say(f"version {__version__} controls the fans")
+        _status, answer = self.computer.ask(self.address(self.present()) + "/healthz")
+        if answer.get("connected"):
+            say(f"version {__version__} controls the fans")
+        else:
+            say(f"version {__version__} is at work")
+            warn("The fan controller cannot be reached yet, so no fan is controlled.")
         content, _problem = settings.SettingsFile(
             os.path.join(self.config_dir, settings.WEB_FILE), repair=False).load()
         web = settings.normalize_web(content)
@@ -487,9 +483,18 @@ class Installation:
             print("  Next:      corsair-fanctl key --new    creates the key for changes")
         if before:
             print("  Go back:   corsair-fanctl rollback")
+        if before != OLD_NAME and self.has_version_1():
+            print("  Version 1: corsair-fanctl rollback --version-1")
 
-    def rollback(self) -> None:
+    def has_version_1(self) -> bool:
+        return os.path.isfile(os.path.join(self.prefix, OLD_NAME, OLD_SERVICE))
+
+    def rollback(self, version_1: bool = False) -> None:
         before, target = self.present(), self.linked("previous")
+        if version_1:
+            if before == OLD_NAME:
+                raise Failed("Version 1 is already in use.")
+            target = OLD_NAME if self.has_version_1() else None
         if before is None or target is None:
             raise Failed("There is no earlier version to return to.")
         # The settings of version 2 are used by every version 2; version 1 has
@@ -534,6 +539,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--with-liquidctl", action="store_true",
                         help="add the way without the kernel driver; loads packages from PyPI")
     parser.add_argument("--rollback", action="store_true", help="return to the version before")
+    parser.add_argument("--version-1", action="store_true",
+                        help="return to version 1, also after several updates")
     args = parser.parse_args(argv)
 
     os.umask(0o022)
@@ -544,8 +551,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         installation.make_folder(installation.prefix)
         with alone(installation.prefix):
-            if args.rollback:
-                installation.rollback()
+            if args.rollback or args.version_1:
+                installation.rollback(args.version_1)
             else:
                 installation.install(args)
         return 0

@@ -5,6 +5,7 @@
     corsair-fanctl check                  can the installed version run?
     corsair-fanctl sensors                all sensors that a fan can follow
     corsair-fanctl rollback               return to the version before
+    corsair-fanctl rollback --version-1   return to version 1
 
 These settings cannot be changed through the web page. They decide who can
 reach the program, so they need access to the server itself.
@@ -185,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         item = commands.add_parser(name, help=text)
         item.set_defaults(run=None, option=option)
     item = commands.add_parser("rollback", help="return to the version before")
+    item.add_argument("--version-1", action="store_true",
+                      help="return to version 1, also after several updates")
     item.set_defaults(run=None, option=None)
 
     args = parser.parse_args(argv)
@@ -197,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
                               os.path.join(args.config_dir, settings.CORE_FILE)])
         script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                               "install.sh")
-        return subprocess.run([script, "--rollback"], check=False).returncode
+        return subprocess.run([script, "--version-1" if args.version_1 else "--rollback"],
+                              check=False).returncode
     except Problem as problem:
         print(problem, file=sys.stderr)
         return 1

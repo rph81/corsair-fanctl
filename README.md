@@ -63,6 +63,7 @@ Options:
 | `--two-wire 5` or `5,6` | these fans have no speed signal |
 | `--with-liquidctl` | add the way without the kernel driver, see [below](#the-two-ways-to-the-device) |
 | `--rollback` | return to the version before |
+| `--version-1` | return to version 1, also after several updates |
 
 Instead of `git clone` you can use the archive of a
 [release](https://github.com/rph81/corsair-fanctl/releases). Its checksum is
@@ -112,6 +113,8 @@ corsair-fanctl rollback
 ```
 
 The version in use and the one before are kept in `/opt/corsair-fanctl/releases`.
+Version 1 is kept as well, however many updates follow:
+`corsair-fanctl rollback --version-1` returns to it.
 
 ### From version 1
 

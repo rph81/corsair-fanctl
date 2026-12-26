@@ -231,6 +231,14 @@ def test_update_from_version_1() -> None:
             f"/opt/corsair-fanctl/releases/{__version__}/install.sh"))
         check("and forward again", (status, computer.answer()), (0, __version__))
 
+        # The way back to version 1 does not end with the next update.
+        check("a second update", computer.run()[0], 0)
+        status, text = computer.run("--version-1", script=inside)
+        check("version 1 is still there", (status, computer.answer(), computer.units()),
+              (0, "1.7.1", ["corsair-fanctl.service"]))
+        check("its settings too", get(computer.path("/etc/corsair-fanctl/config.json")), old)
+        check("updated again", (computer.run()[0], computer.answer()), (0, __version__))
+
         done = subprocess.run([ROOT + "/uninstall.sh"], env=computer.environment,
                               capture_output=True, text=True, check=False)
         check("uninstalled", (done.returncode, computer.units(), computer.answer()), (0, [], None))
@@ -342,6 +350,11 @@ def test_no_module_from_the_present_folder() -> None:
         installation = install.Installation(Recorder(computer.root, sys.executable),
                                             computer.source)
         release = installation.add_release()
+        # Debian delivers it separately, in python3-venv.
+        if subprocess.run([sys.executable, "-I", "-c", "import ensurepip"], check=False,
+                          capture_output=True).returncode:
+            print("  skip the part with pip: python3-venv is not installed here")
+            return
         try:
             installation.add_liquidctl(release)
             check("pip had nothing to install from", False)
