@@ -10,12 +10,11 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-Environment=PYTHONPATH=/opt/corsair-fanctl/current PYTHONDONTWRITEBYTECODE=1
 WorkingDirectory=/
-ExecStart=__PYTHON__ -P -m fanctl.core
+ExecStart=__PYTHON__ -I /opt/corsair-fanctl/current/bin/run core
 # However it ends, also after a crash: no controlled fan stays slower than the
 # failsafe speed.
-ExecStopPost=__PYTHON__ -P -m fanctl.core --release
+ExecStopPost=__PYTHON__ -I /opt/corsair-fanctl/current/bin/run core --release
 Restart=always
 RestartSec=2
 # Only the control loop reports. If it hangs, the service is started again.

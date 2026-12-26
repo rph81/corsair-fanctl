@@ -22,9 +22,9 @@ fail() {
 # DESTDIR: a test in another folder, without root.
 [ -n "${DESTDIR:-}" ] || [ "$(id -u)" -eq 0 ] || fail "Please run it as root."
 [ -x "$python" ] || fail "Python is missing: apt install python3"
-"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+"$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
   fail "Python 3.11 or newer is needed. This is $("$python" --version)."
 command -v systemctl >/dev/null || fail "systemd is needed."
 
-export PYTHONPATH="$here" PYTHONDONTWRITEBYTECODE=1
-exec "$python" -P -m fanctl.install "$@"
+# -I: no module from the present folder or the environment may run as root.
+exec "$python" -I "$here/bin/run" install "$@"

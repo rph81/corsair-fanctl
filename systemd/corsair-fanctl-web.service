@@ -7,9 +7,8 @@ After=corsair-fanctl-core.service
 StartLimitIntervalSec=0
 
 [Service]
-Environment=PYTHONPATH=/opt/corsair-fanctl/current PYTHONDONTWRITEBYTECODE=1
 WorkingDirectory=/
-ExecStart=__PYTHON__ -P -m fanctl.web
+ExecStart=__PYTHON__ -I /opt/corsair-fanctl/current/bin/run web
 Restart=always
 RestartSec=2
 TimeoutStopSec=15

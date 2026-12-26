@@ -959,6 +959,7 @@ function seriesForChart() {
  *  because rebuilding the legend sixty times a second would both waste work
  *  and swallow clicks on it mid-hover. */
 function drawChart() {
+  if (!state.config) return;               // resized before the first answer
   paintChart();
   renderLegend(seriesForChart());
 }

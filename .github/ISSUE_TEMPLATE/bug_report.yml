@@ -34,7 +34,7 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: "journalctl -u corsair-fanctl -n 50 --no-pager"
+      description: "journalctl -u corsair-fanctl-core -u corsair-fanctl-web -n 50 --no-pager"
       render: shell
   - type: input
     id: host

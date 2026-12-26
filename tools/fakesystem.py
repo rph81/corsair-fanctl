@@ -24,7 +24,7 @@ def make_commands(folder: str) -> str:
     for name in COMMANDS:
         path = os.path.join(folder, name)
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write(f'#!/bin/sh\nexec "{sys.executable}" "{os.path.abspath(__file__)}" '
+            handle.write(f'#!/bin/sh\nexec "{sys.executable}" -I "{os.path.abspath(__file__)}" '
                          f'{name} "$@"\n')
             os.fchmod(handle.fileno(), stat.S_IRWXU)
     return folder
@@ -71,11 +71,9 @@ class Systemd:
         settings = self.read(unit)
         if not unit.endswith(".service"):
             return True
-        environment = {**os.environ, **dict(
-            pair.split("=", 1) for pair in self.moved(settings.get("Environment", "")).split())}
         directory = settings.get("WorkingDirectory", "/")
         with open(self.file(unit, "log"), "ab") as log:
-            child = subprocess.Popen(self.words(unit, settings["ExecStart"]), env=environment,
+            child = subprocess.Popen(self.words(unit, settings["ExecStart"]),
                                      cwd=directory if directory == "/" else self.moved(directory),
                                      stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                      start_new_session=True)
@@ -96,10 +94,7 @@ class Systemd:
             os.unlink(self.file(unit, "pid"))
             settings = self.read(unit)
             if "ExecStopPost" in settings:
-                environment = {**os.environ, **dict(
-                    pair.split("=", 1) for pair in self.moved(settings["Environment"]).split())}
-                subprocess.run(self.words(unit, settings["ExecStopPost"]), env=environment,
-                               cwd="/", check=False, capture_output=True, timeout=30)
+                subprocess.run(self.words(unit, settings["ExecStopPost"]), cwd="/", check=False, capture_output=True, timeout=30)
 
     def run(self, words: list[str]) -> int:
         with open(os.path.join(self.place, "calls"), "a", encoding="utf-8") as handle:

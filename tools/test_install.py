@@ -157,7 +157,7 @@ def test_install_and_update() -> None:
             computer.path("/etc/modules-load.d/corsair-cpro.conf")), "corsair-cpro\n")
         check("the command is a link into the release", os.readlink(
             computer.path("/usr/local/sbin/corsair-fanctl")),
-            "/opt/corsair-fanctl/current/corsair-fanctl")
+            "/opt/corsair-fanctl/current/bin/corsair-fanctl")
 
         computer.version("2.0.9")
         before = get(computer.path("/etc/corsair-fanctl/web.json"))
@@ -311,6 +311,81 @@ def test_installer_and_links() -> None:
             check("an open folder is refused")
         finally:
             os.geteuid = real
+
+
+def test_no_module_from_the_present_folder() -> None:
+    print("nothing from the folder of the caller runs as root")
+    with server() as computer:
+        planted, marker = computer.path("/planted"), computer.path("/marker")
+        for name in ("liquidctl", "pip", "venv", "json", "ensurepip", "runpy", "importlib",
+                     "argparse", "crcmod", "docopt", "smbus", "fanctl", "sitecustomize"):
+            put(f"{planted}/{name}.py", f"open({marker!r}, 'a').write({name!r} + ' ')\n")
+        # The caller is in this folder, and the environment names it as well.
+        # Without an index, pip cannot load anything from the network.
+        computer.environment.update(PYTHONPATH=planted, PIP_NO_INDEX="1")
+        os.environ.update(PYTHONPATH=planted, PIP_NO_INDEX="1")
+        os.chdir(planted)
+
+        subprocess.run([sys.executable, "-c", "import json"], check=False, capture_output=True)
+        check("the trap works", os.path.exists(marker))
+        os.unlink(marker)
+
+        class Recorder(install.Computer):
+            calls: list = []
+
+            def run(self, *words, quiet=False):
+                self.calls.append(words)
+                done = super().run(*words, quiet=True)
+                # The packages of the distribution may be missing here.
+                return done or words[1:3] == ("-I", "-c")
+
+        installation = install.Installation(Recorder(computer.root, sys.executable),
+                                            computer.source)
+        release = installation.add_release()
+        try:
+            installation.add_liquidctl(release)
+            check("pip had nothing to install from", False)
+        except install.Failed as problem:
+            check("it came as far as pip", ("could not be installed" in str(problem), any(
+                "pip" in words for words in Recorder.calls)), (True, True))
+        inside = os.path.join(installation.prefix, release, "venv", "bin", "python")
+        Recorder.calls.clear()
+        installation.computer.run(inside, "-I", "-c", "import liquidctl.driver")
+        check("liquidctl, pip and venv", os.path.exists(marker), False)
+
+        # -I must not hide the packages of the distribution from the environment.
+        paths = [json.loads(subprocess.run(
+            [python, "-I", "-c", "import json, sys; print(json.dumps(sys.path))"], text=True,
+            capture_output=True, check=True).stdout) for python in (sys.executable, inside)]
+        packages = [path for path in paths[0] if path.endswith("-packages")]
+        check("the packages of the distribution are found",
+              bool(packages) and set(packages) <= set(paths[1]))
+
+        status, _text = computer.run("--port", str(computer.port))
+        check("installed from there", (status, computer.answer()), (0, __version__))
+        done = subprocess.run([sys.executable, "-I", computer.path(
+            "/opt/corsair-fanctl/current/bin/corsair-fanctl"), "--version"], text=True,
+            env=computer.environment, capture_output=True, check=False)
+        check("the command", done.stdout.strip(), __version__)
+        check("nothing was loaded from that folder", os.path.exists(marker), False)
+        os.chdir("/")
+
+
+def test_every_python_is_isolated() -> None:
+    print("every call of Python by root has -I")
+    source = get(ROOT + "/fanctl/install.py")
+    calls = re.findall(r"run\((?:python|inside), ([^,]+),", source)
+    check("in the installer", (len(calls), set(calls)), (4, {'"-I"'}))
+    lines = [line for line in get(ROOT + "/install.sh").splitlines()
+             if re.search(r'"\$python" -(?!-version)', line)]
+    check("in install.sh", bool(lines) and all('"$python" -I ' in line for line in lines))
+    for path in sorted(glob.glob(ROOT + "/systemd/*.service")):
+        commands = re.findall(r"^Exec\w+=(.*)", get(path), re.M)
+        check(os.path.basename(path), bool(commands) and all(re.fullmatch(
+            r"__PYTHON__ -I /opt/corsair-fanctl/current/bin/run \w+( --release)?", line)
+            for line in commands))
+    for path in sorted(glob.glob(ROOT + "/bin/*")):
+        check("bin/" + os.path.basename(path), get(path).splitlines()[0], "#!/usr/bin/python3 -I")
 
 
 def test_low_port_is_explained() -> None:

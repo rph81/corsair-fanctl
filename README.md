@@ -583,6 +583,7 @@ fanctl/
   install.py     installation, update, way back
 web/             the page: no framework, no build step
 systemd/         the services, with every restriction explained
+bin/             how the services and the command are started
 tools/           tests and simulator
 ```
 

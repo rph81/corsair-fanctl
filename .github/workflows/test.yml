@@ -34,7 +34,7 @@ jobs:
       - name: Tests
         run: python3 tools/selftest.py
       - name: Every module compiles
-        run: python3 -m compileall -q fanctl tools
+        run: python3 -m compileall -q fanctl tools bin
       - name: Shell scripts
         run: shellcheck install.sh uninstall.sh
       - name: Units

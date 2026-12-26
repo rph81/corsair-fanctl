@@ -46,7 +46,7 @@ OLD_SERVICE = "corsair-fanctl.service"
 OLD_NAME = "version-1"
 # What version 1 has put into PREFIX.
 OLD_FILES = ("fanctl", "web", "tools", "venv", "README.md", OLD_NAME)
-CONTENT = ("fanctl", "web", "systemd", "install.sh", "uninstall.sh", "README.md",
+CONTENT = ("bin", "fanctl", "web", "systemd", "install.sh", "uninstall.sh", "README.md",
            "CHANGELOG.md", "LICENSE", "requirements-liquidctl.txt")
 OLD_STATE_SECONDS = 5.0
 
@@ -67,14 +67,17 @@ class Computer:
     """What the installation needs from the system around it."""
 
     def __init__(self, root: str = "", python: str = "/usr/bin/python3", wait: float = 60.0):
-        self.root, self.python, self.wait = root.rstrip("/"), python, wait
+        self.root = os.path.abspath(root) if root else ""
+        self.python, self.wait = python, wait
 
     def path(self, name: str) -> str:
         return self.root + name
 
     def run(self, *words: str, quiet: bool = False) -> bool:
+        """In the root folder, never in the one in which the installer was started:
+        a program that looks for files beside itself must not find any there."""
         try:
-            done = subprocess.run(words, check=False, timeout=600, text=True,
+            done = subprocess.run(words, check=False, timeout=600, text=True, cwd="/",
                                   capture_output=quiet, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as exc:
             warn(f"{words[0]}: {exc}")
@@ -185,24 +188,29 @@ class Installation:
                 os.fchmod(writer.fileno(), 0o755 if executable else 0o644)
 
     def add_liquidctl(self, release: str) -> None:
-        """An environment of its own with exactly the files listed for it."""
+        """An environment of its own with exactly the files listed for it.
+
+        Python runs with -I in every call: modules come only from its own folders
+        and those of the distribution, not from the present folder, PYTHONPATH or
+        the home folder of root.
+        """
         say("adding liquidctl, the way without the kernel driver")
         folder = os.path.join(self.prefix, release)
         python = self.computer.python
         for module, package in (("venv", "python3-venv"), ("crcmod", "python3-crcmod"),
                                 ("docopt", "python3-docopt"), ("smbus", "python3-smbus")):
-            if not self.computer.run(python, "-c", f"import {module}", quiet=True):
+            if not self.computer.run(python, "-I", "-c", f"import {module}", quiet=True):
                 raise Failed(f"{package} is missing. Install all that is needed with: apt install "
                              "python3-venv python3-crcmod python3-docopt python3-smbus")
         venv = os.path.join(folder, "venv")
         # --no-deps: nothing may come in that is not in the list.
-        if not (self.computer.run(python, "-m", "venv", "--system-site-packages", venv)
-                and self.computer.run(os.path.join(venv, "bin", "python"), "-m", "pip", "install",
-                                      "--quiet", "--disable-pip-version-check", "--no-deps",
+        inside = os.path.join(venv, "bin", "python")
+        if not (self.computer.run(python, "-I", "-m", "venv", "--system-site-packages", venv)
+                and self.computer.run(inside, "-I", "-m", "pip", "install", "--quiet",
+                                      "--disable-pip-version-check", "--no-deps",
                                       "--only-binary", ":all:", "--require-hashes", "-r",
                                       os.path.join(folder, "requirements-liquidctl.txt"))
-                and self.computer.run(os.path.join(venv, "bin", "python"), "-c",
-                                      "import liquidctl.driver")):
+                and self.computer.run(inside, "-I", "-c", "import liquidctl.driver")):
             raise Failed("liquidctl could not be installed.")
 
     def python_of(self, release: str) -> str:
@@ -213,16 +221,14 @@ class Installation:
     def check(self, release: str) -> int:
         """Runs `--check` of the new version while the old one is still at work."""
         say("checking the new version")
-        environment = {**os.environ, "PYTHONPATH": os.path.join(self.prefix, release),
-                       "PYTHONDONTWRITEBYTECODE": "1"}
         words = [self.computer.path(self.python_of(release))
                  if self.python_of(release) != self.computer.python else self.computer.python,
-                 "-P", "-m", "fanctl.core", "--check", "--config",
+                 "-I", os.path.join(self.prefix, release, "bin", "run"), "core", "--check", "--config",
                  os.path.join(self.config_dir, settings.CORE_FILE)]
         if self.computer.root:
             words += ["--hwmon-root", self.computer.path(sensors.HWMON_ROOT)]
         try:
-            code = subprocess.run(words, env=environment, cwd="/", check=False,
+            code = subprocess.run(words, cwd="/", check=False,
                                   timeout=120).returncode
         except (OSError, subprocess.SubprocessError) as exc:
             raise Failed(f"The new version does not start: {exc}") from exc
@@ -260,10 +266,6 @@ class Installation:
                           opener=settings.no_links) as handle:
                     self.write(os.path.join(self.units, name),
                                handle.read().replace("__PYTHON__", python))
-            self.write(os.path.join(folder, "corsair-fanctl"),
-                       "#!/bin/sh\n# Administration of the fan control on this server.\n"
-                       f"export PYTHONPATH={PREFIX}/current PYTHONDONTWRITEBYTECODE=1\n"
-                       f"exec {python} -P -m fanctl \"$@\"\n", 0o755)
             self.link("current", version)
             self.offer_command()
             wanted = SERVICES
@@ -275,7 +277,7 @@ class Installation:
     def offer_command(self) -> None:
         """A link in the search path. The script itself stays in the release: on
         some systems a group may write to /usr/local."""
-        path, target = self.computer.path(COMMAND), f"{PREFIX}/current/corsair-fanctl"
+        path, target = self.computer.path(COMMAND), f"{PREFIX}/current/bin/corsair-fanctl"
         try:
             if os.path.islink(path) and os.readlink(path) == target:
                 return

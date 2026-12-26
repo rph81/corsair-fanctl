@@ -5,9 +5,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-Environment=PYTHONPATH=/opt/corsair-fanctl/current PYTHONDONTWRITEBYTECODE=1
 WorkingDirectory=/
-ExecStart=__PYTHON__ -P -m fanctl.mailer
+ExecStart=__PYTHON__ -I /opt/corsair-fanctl/current/bin/run mailer
 # What could not be sent is tried again.
 Restart=on-failure
 RestartSec=300

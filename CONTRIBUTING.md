@@ -71,6 +71,8 @@ following the same shape.
 - The core runs as root. It never changes owner, mode or content by path in a
   folder that another account can write to, and it follows no links. Use the
   functions in `fanctl/settings.py`.
+- Everything that root starts with Python gets `-I`, and starts through `bin/`.
+  Otherwise modules could come from the folder in which somebody happens to be.
 - GitHub actions are pinned to commits and packages to checksums.
 - No build step for the page: plain HTML, CSS and JavaScript. No styles in the
   markup and no `innerHTML`; the content policy of the page forbids the first.
