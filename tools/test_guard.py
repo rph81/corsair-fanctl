@@ -357,12 +357,45 @@ def test_guard_access() -> None:
         check("the additional header, wrong", run.ask(
             "POST", "/change", {}, {"X-Auth-Token": "x"})[0], 401)
 
-    with Running(key, access_options={"trust_loopback": True}) as run:
-        check("this machine needs no key", run.ask("POST", "/change", {})[0], 200)
-        check("a proxy on this machine does", run.ask(
-            "POST", "/change", {}, host="fans.example.org")[0], 401)
-        check("a forwarded request does", run.ask(
-            "POST", "/change", {}, {"X-Forwarded-For": "192.0.2.5"})[0], 401)
+    with Running(key) as run:
+        check("this machine needs the key like everybody else", run.ask(
+            "POST", "/change", {}, host=f"127.0.0.1:{run.port}")[0], 401)
+        check("also under the name localhost", run.ask(
+            "POST", "/change", {}, host="localhost")[0], 401)
+        check("nothing was changed", run.changed, [])
+
+
+def test_guard_extra_keys() -> None:
+    print("guard: further keys")
+    main, extra = g.new_key(), g.new_key()
+    extras = [g.hash_key(extra)]
+    with Running(main, access_options={"extra_hashes": lambda: extras}) as run:
+        def jar(key):
+            status, _, headers = run.ask("POST", "/unlock", {"key": key})
+            return status, {"Cookie": (headers["Set-Cookie"] or "").split(";")[0]}
+
+        status, of_extra = jar(extra)
+        check("a further key opens a session", status, 200)
+        _, of_main = jar(main)
+        check("a session of one key does not end the other", [
+            run.ask("POST", "/change", {}, cookie)[0] for cookie in (of_extra, of_main)],
+            [200, 200])
+        check("a further key works in the header", run.ask(
+            "POST", "/change", {}, {"Authorization": f"Bearer {extra}"})[0], 200)
+        extras.clear()
+        check("removing it ends its session", run.ask("POST", "/change", {}, of_extra)[0], 401)
+        check("but not the others", run.ask("POST", "/change", {}, of_main)[0], 200)
+        check("and the key itself is refused", jar(extra)[0], 401)
+        for _ in range(4):
+            jar("wrong")
+        extras.append(g.hash_key(extra))
+        check("the limit counts for all keys together", jar(extra)[0], 429)
+
+    with Running(None, access_options={"extra_hashes": lambda: [g.hash_key(extra)]}) as run:
+        check("a further key alone is not the main key", run.server.guard.access.has_key(), False)
+        check("others are told that no key exists", run.ask("POST", "/change", {})[0], 403)
+        check("the further key works on its own", run.ask(
+            "POST", "/change", {}, {"Authorization": f"Bearer {extra}"})[0], 200)
 
 
 def test_guard_attempts() -> None:
@@ -398,6 +431,15 @@ def test_guard_attempts() -> None:
         for _ in range(12):
             run.ask("POST", "/change", {}, {"Authorization": f"Bearer {key}"})
         check("right attempts do not count", len(run.changed), 12)
+        bearer = {"Authorization": f"Bearer {key}"}
+        started = time.monotonic()
+        for _ in range(20):
+            run.ask("POST", "/change", {}, bearer)
+        check("a key that was checked before is quick", time.monotonic() - started < 1.0)
+        old, run.stored = run.stored, g.hash_key(g.new_key())
+        check("but not once it has been replaced", run.ask("POST", "/change", {}, bearer)[0], 401)
+        run.stored = old
+    with Running(key) as run:
         answers = []
         threads = [threading.Thread(target=lambda: answers.append(
             run.ask("POST", "/unlock", {"key": "wrong"})[0])) for _ in range(12)]
@@ -416,20 +458,20 @@ def test_guard_sessions_on_disk() -> None:
             check("the file does not contain the cookie", token in handle.read(), False)
         check("the file is private", stat.S_IMODE(os.stat(path).st_mode), 0o600)
         again = g.Sessions(path, limit=3, clock=clock)
-        check("valid after a restart", again.valid(token, "key-1"))
-        check("not with another key", again.valid(token, "key-2"), False)
+        check("valid after a restart", again.valid(token, ["key-1"]))
+        check("not with another key", again.valid(token, ["key-2"]), False)
         clock.advance(101)
-        check("not after its end", again.valid(token, "key-1"), False)
+        check("not after its end", again.valid(token, ["key-1"]), False)
         tokens = [again.open("key-1", 100 + n) for n in range(5)]
-        check("the number is limited", [again.valid(t, "key-1") for t in tokens],
+        check("the number is limited", [again.valid(t, ["key-1"]) for t in tokens],
               [False, False, True, True, True])
         with open(path, "wb") as handle:
             handle.write(b"\xff{")
-        check("a damaged file is ignored", g.Sessions(path, clock=clock).valid(token, "key-1"),
+        check("a damaged file is ignored", g.Sessions(path, clock=clock).valid(token, ["key-1"]),
               False)
         homeless = g.Sessions(os.path.join(folder, "missing", "s.json"), clock=clock)
         check("without a place to store them they still work",
-              homeless.valid(homeless.open("k", 9), "k"))
+              homeless.valid(homeless.open("k", 9), ["k"]))
 
 
 def test_guard_connections() -> None:

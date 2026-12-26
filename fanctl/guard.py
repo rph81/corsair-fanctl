@@ -65,7 +65,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-GUARD_VERSION = "1.0"
+GUARD_VERSION = "1.1"
 
 LOG = logging.getLogger("guard")
 
@@ -155,11 +155,6 @@ def _ip(text: str):
         return None
     mapped = getattr(address, "ipv4_mapped", None)
     return mapped or address
-
-
-def is_loopback(text: str) -> bool:
-    address = _ip(text)
-    return bool(address and address.is_loopback)
 
 
 def _network(address: str) -> str:
@@ -336,22 +331,25 @@ class Sessions:
                 LOG.warning("unlocked devices cannot be remembered: %s", exc)
                 self._warned = True
 
-    def open(self, key_id: str, seconds: float) -> str:
+    def open(self, key_id: str, seconds: float, listed: Iterable[str] = ()) -> str:
+        """`listed` names all keys that are accepted now; other sessions end."""
         token, now = secrets.token_urlsafe(32), self._clock()
+        keys = {key_id, *listed}
         with self._lock:
             self._items = {d: i for d, i in self._items.items()
-                           if i["until"] > now and i["key"] == key_id}
+                           if i["until"] > now and i["key"] in keys}
             while len(self._items) >= self._limit:
                 self._items.pop(min(self._items, key=lambda d: self._items[d]["until"]))
             self._items[self._digest(token)] = {"until": now + seconds, "key": key_id}
             self._save()
         return token
 
-    def valid(self, token: str, key_id: str) -> bool:
+    def valid(self, token: str, listed: Iterable[str]) -> bool:
+        """True while the key this session was opened with is still accepted."""
         # The lookup is by digest, so its timing says nothing about a token.
         with self._lock:
             item = self._items.get(self._digest(token))
-        return bool(item and item["until"] > self._clock() and item["key"] == key_id)
+        return bool(item and item["until"] > self._clock() and item["key"] in set(listed))
 
     def close(self, token: str) -> None:
         with self._lock:
@@ -364,23 +362,30 @@ class Access:
 
     def __init__(self, stored_hash: Callable[[], str | None], cookie: str,
                  sessions: Sessions | None = None, limiter: Limiter | None = None,
-                 trust_loopback: bool = False, key_header: str | None = None,
-                 no_key_hint: str = "No key has been set up yet."):
+                 key_header: str | None = None,
+                 no_key_hint: str = "No key has been set up yet.",
+                 extra_hashes: Callable[[], Iterable[str]] | None = None):
         """
         `stored_hash`     returns the current hash, or None when no key exists.
                           It is asked every time, so a new key works at once.
         `cookie`          cookies are shared between the ports of a host, so
                           each program needs its own name.
-        `trust_loopback`  changes from this machine itself need no key.
         `key_header`      a further header that may carry the key.
+        `extra_hashes`    returns the hashes of further keys that are accepted
+                          like the main one, for example the key of a built-in
+                          screen. Removing one ends the sessions opened with it.
+
+        There is no exception for requests from this machine: a reverse proxy
+        on it looks exactly the same as a local browser.
         """
         self._stored_hash = stored_hash
         self.cookie = cookie
         self.sessions = sessions or Sessions()
         self.limiter = limiter or Limiter()
-        self.trust_loopback = trust_loopback
         self.key_header = key_header
         self.no_key_hint = no_key_hint
+        self._extra_hashes = extra_hashes or (lambda: ())
+        self._recent: dict[bytes, tuple[str, float]] = {}
         self._checking = threading.BoundedSemaphore(4)
 
     @staticmethod
@@ -388,7 +393,12 @@ class Access:
         return hashlib.sha256(stored.encode("utf-8")).hexdigest()[:16]
 
     def has_key(self) -> bool:
+        """Whether the main key exists. Further keys do not count."""
         return bool(self._stored_hash())
+
+    def _hashes(self) -> list[str]:
+        """Every accepted hash, the main one first."""
+        return [item for item in (self._stored_hash(), *self._extra_hashes()) if item]
 
     def _cookie_value(self, headers) -> str | None:
         for header in headers.get_all("Cookie") or ():
@@ -399,9 +409,9 @@ class Access:
         return None
 
     def _check(self, key: str, address: str) -> str:
-        """The stored hash if `key` is right, otherwise `Refused`."""
-        stored = self._stored_hash()
-        if not stored:
+        """The stored hash that `key` belongs to, otherwise `Refused`."""
+        hashes = self._hashes()
+        if not hashes:
             raise Refused(403, self.no_key_hint)
         wait = self.limiter.begin(address)
         if wait:
@@ -409,17 +419,34 @@ class Access:
             raise Refused(429, f"Too many wrong attempts. Try again in {seconds} seconds.",
                           {"Retry-After": seconds})
         with self._checking:               # each check needs 16 MB for a moment
-            correct = verify_key(key, stored)
-        if not correct:
+            matching = self._matching(key, hashes)
+        if not matching:
             LOG.warning("a wrong key was entered from %s", address)
             raise Refused(401, "The key is not correct.")
         self.limiter.right(address)
-        return stored
+        return matching[0]
+
+    def _matching(self, key: str, hashes: list[str]) -> list[str]:
+        """The accepted hashes that belong to `key`.
+
+        A program that sends its key with every request would cost an scrypt
+        calculation each time, so a right key is recognised by its digest for
+        ten minutes. Only right keys are remembered, and only after the
+        limiter has allowed the attempt.
+        """
+        digest, now = hashlib.sha256(key.encode("utf-8", "replace")).digest(), time.monotonic()
+        known = self._recent.get(digest)
+        if known and known[1] > now and known[0] in hashes:
+            return [known[0]]
+        matching = [stored for stored in hashes if verify_key(key, stored)]
+        if matching:
+            if len(self._recent) >= 32:
+                self._recent.clear()
+            self._recent[digest] = (matching[0], now + 600.0)
+        return matching
 
     def permits(self, headers, address: str) -> bool:
         """True, False when nothing was presented, `Refused` when it was wrong."""
-        if self.trust_loopback and self.from_this_machine(headers, address):
-            return True
         key = None
         authorization = headers.get("Authorization") or ""
         if authorization[:7].lower() == "bearer ":
@@ -429,20 +456,8 @@ class Access:
         if key:
             self._check(key, address)
             return True
-        stored, token = self._stored_hash(), self._cookie_value(headers)
-        return bool(stored and token and self.sessions.valid(token, self._key_id(stored)))
-
-    @staticmethod
-    def from_this_machine(headers, address: str) -> bool:
-        """The connection and the name asked for must both be local, so that a
-        reverse proxy on this machine does not lend its trust to its visitors."""
-        if not is_loopback(address) or headers.get("X-Forwarded-For") or headers.get("Forwarded"):
-            return False
-        try:
-            host, _port = split_host(headers.get("Host") or "")
-        except ValueError:
-            return False
-        return host == "localhost" or is_loopback(host)
+        token = self._cookie_value(headers)
+        return bool(token) and self.sessions.valid(token, map(self._key_id, self._hashes()))
 
     def unlock(self, key, address: str, remember: bool) -> dict:
         """Exchange the key for a cookie. Returns the headers to send."""
@@ -450,7 +465,8 @@ class Access:
             raise Refused(400, "Enter the key.")
         stored = self._check(key, address)
         seconds = REMEMBER_SECONDS if remember else SESSION_SECONDS
-        token = self.sessions.open(self._key_id(stored), seconds)
+        token = self.sessions.open(self._key_id(stored), seconds,
+                                   map(self._key_id, self._hashes()))
         cookie = f"{self.cookie}={token}; Path=/; HttpOnly; SameSite=Strict"
         if remember:
             cookie += f"; Max-Age={REMEMBER_SECONDS}"
