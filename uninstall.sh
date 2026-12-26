@@ -1,49 +1,49 @@
-#!/usr/bin/env bash
+#!/bin/sh
 #
-# Remove corsair-fanctl.  The config is kept unless --purge is given.
+# Removes corsair-fanctl.
 #
-#   ./uninstall.sh            remove the service and program files
-#   ./uninstall.sh --purge    also delete /etc/corsair-fanctl
+#   ./uninstall.sh            removes the program and its history
+#   ./uninstall.sh --purge    removes the settings and the account as well
 #
-set -euo pipefail
+set -eu
 
-PREFIX=/opt/corsair-fanctl
-CONFIG_DIR=/etc/corsair-fanctl
-STATE_DIR=/var/lib/corsair-fanctl
-UNIT=/etc/systemd/system/corsair-fanctl.service
-SERVICE=corsair-fanctl
-PURGE=0
+root=${DESTDIR:-}
+settings=$root/etc/corsair-fanctl
+purge=0
 
-info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+say() { printf '==> %s\n' "$*"; }
 
-[[ "${1:-}" == "--purge" ]] && PURGE=1
-[[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+case "${1:-}" in
+  '') ;;
+  --purge) purge=1 ;;
+  *) sed -n '3,6p' "$0"; exit 2 ;;
+esac
+[ -n "$root" ] || [ "$(id -u)" -eq 0 ] || { echo "Please run it as root." >&2; exit 1; }
 
-if systemctl list-unit-files 2>/dev/null | grep -q "^${SERVICE}.service"; then
-  # Stopping the service applies the failsafe duty, so the fans are left in a
-  # safe state rather than wherever the last curve happened to put them.
-  info "stopping $SERVICE (fans go to the failsafe duty)"
-  systemctl disable --now "$SERVICE" || true
-fi
+# When the service ends, it leaves every fan at the failsafe speed or above.
+say "stopping the services"
+for unit in corsair-fanctl-alert.path corsair-fanctl-web.service \
+            corsair-fanctl-core.service corsair-fanctl.service; do
+  [ ! -e "$root/etc/systemd/system/$unit" ] || systemctl disable --now "$unit"
+done
 
-info "removing $UNIT"
-rm -f "$UNIT"
+say "removing the program"
+for unit in corsair-fanctl-alert.path corsair-fanctl-alert.service corsair-fanctl-web.service \
+            corsair-fanctl-core.service corsair-fanctl.service; do
+  rm -f "$root/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
+rm -f "$root/usr/local/sbin/corsair-fanctl" "$root/etc/modules-load.d/corsair-cpro.conf"
+rm -rf "$root/opt/corsair-fanctl" "$root/var/lib/corsair-fanctl" "$root/var/lib/corsair-fanctl-web"
 
-info "removing $PREFIX"
-rm -rf "$PREFIX"
-# Chart history: regenerated from scratch by the next install, nothing to keep.
-rm -rf "$STATE_DIR"
-rm -f /etc/modules-load.d/corsair-cpro.conf
-
-if [[ $PURGE -eq 1 ]]; then
-  info "removing $CONFIG_DIR"
-  rm -rf "$CONFIG_DIR"
+if [ "$purge" -eq 1 ]; then
+  say "removing the settings and the account"
+  rm -rf "$settings"
+  ! getent passwd fanctl-web >/dev/null || userdel fanctl-web
 else
-  info "keeping your config at $CONFIG_DIR (use --purge to delete it)"
+  say "the settings stay in $settings (--purge removes them)"
 fi
 
 echo
-echo "Done. The fans are now at the failsafe duty and stay there until"
-echo "something else takes over -- the motherboard does not control these"
-echo "channels, the Commander Pro does."
+echo "Done. The fans stay at their present speed: the mainboard does not"
+echo "control them. Check that this is enough for your computer."

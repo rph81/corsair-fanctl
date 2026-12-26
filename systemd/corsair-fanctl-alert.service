@@ -1,0 +1,26 @@
+[Unit]
+Description=Send the alarm messages of the fan control
+Documentation=https://github.com/rph81/corsair-fanctl
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/corsair-fanctl/current PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/
+ExecStart=__PYTHON__ -P -m fanctl.mailer
+# What could not be sent is tried again.
+Restart=on-failure
+RestartSec=300
+TimeoutStartSec=300
+
+# A service of its own, because Postfix takes messages through a helper that
+# gets the rights of a group. NoNewPrivileges, which the core has, prevents that.
+# The mail program needs its own folders and possibly the network, so only the
+# limits below are set.
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictRealtime=yes
+LockPersonality=yes

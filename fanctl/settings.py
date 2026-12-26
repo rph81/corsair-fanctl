@@ -31,6 +31,7 @@ LOG = logging.getLogger("fanctl.settings")
 DEFAULT_DIR = "/etc/corsair-fanctl"
 CORE_FILE, WEB_FILE, OLD_FILE = "core.json", "web.json", "config.json"
 KEEP_DAMAGED = 5
+LOWEST_PORT = 1024                      # the web process does not run as root
 
 
 def write_atomic(path: str, data: bytes, mode: int = 0o600, group: int | None = None,

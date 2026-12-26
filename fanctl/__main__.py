@@ -70,8 +70,9 @@ def web(args) -> None:
     changed = dict(present, allowed_names=list(present["allowed_names"]),
                    frame_ancestors=list(present["frame_ancestors"]))
     if args.port is not None:
-        if not 1 <= args.port <= 65535:
-            raise Problem("The port must be between 1 and 65535.")
+        if not settings.LOWEST_PORT <= args.port <= 65535:
+            raise Problem(f"The port must be between {settings.LOWEST_PORT} and 65535. "
+                          "Lower ones are reserved for root.")
         changed["port"] = args.port
     if args.bind is not None:
         changed["bind"] = args.bind
@@ -88,6 +89,8 @@ def web(args) -> None:
         save_web(args.config_dir, changed)
         if (changed["port"], changed["bind"]) != (present["port"], present["bind"]):
             restart(args)
+    if args.quiet:
+        return
     shown = dict(changed, key_hash="set" if changed["key_hash"] else "not set")
     print(json.dumps(shown, indent=2))
 
@@ -170,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     item.add_argument("--frame-ancestor", action="append", metavar="URL",
                       help="only these sites may show the page in a frame; '' for no rule")
     item.add_argument("--no-restart", action="store_true")
+    item.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     item.set_defaults(run=web)
 
     item = commands.add_parser("setup", help="used by the installer")

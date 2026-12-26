@@ -10,6 +10,7 @@ import logging
 import os
 import socket
 import sys
+import threading
 
 
 class JournalFormatter(logging.Formatter):
@@ -45,7 +46,8 @@ class Notifier:
         self._address = address if address is not None else os.environ.get("NOTIFY_SOCKET", "")
         if self._address.startswith("@"):          # Linux abstract namespace
             self._address = "\0" + self._address[1:]
-        self._ready = False
+        self._ready = self._ending = False
+        self._order = threading.Lock()
 
     def _send(self, text: str) -> bool:
         if not self._address:
@@ -61,10 +63,16 @@ class Notifier:
 
     def alive(self) -> None:
         """One more turn of the control loop is complete."""
-        if self._ready:
-            self._send("WATCHDOG=1")
-        elif self._send("READY=1\nWATCHDOG=1"):
-            self._ready = True
+        with self._order:
+            if self._ending:
+                return
+            if self._ready:
+                self._send("WATCHDOG=1")
+            elif self._send("READY=1\nWATCHDOG=1"):
+                self._ready = True
 
     def stopping(self) -> None:
-        self._send("STOPPING=1")
+        """The last message, although the control loop may still finish its turn."""
+        with self._order:
+            self._ending = True
+            self._send("STOPPING=1")

@@ -1,0 +1,8 @@
+[Unit]
+Description=Alarm messages of the fan control are waiting
+
+[Path]
+DirectoryNotEmpty=/var/lib/corsair-fanctl/outbox
+
+[Install]
+WantedBy=multi-user.target

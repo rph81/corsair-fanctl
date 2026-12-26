@@ -288,6 +288,9 @@ class History:
             self._warned = False
         return good
 
+    def _name(self, level: _Level, stamp: int) -> str:
+        return os.path.join(self._folder, f"{level.name}-{stamp:014d}.jsonl")
+
     def _save_level(self, level: _Level) -> bool:
         with self._lock:
             lines, level.pending = level.pending, []
@@ -299,7 +302,10 @@ class History:
             settings.refuse_shared(self._folder)
             if level.file is None or not 0 <= now - level.file_started < level.per_file:
                 level.file_started = now
-                level.file = os.path.join(self._folder, f"{level.name}-{int(now * 1000):014d}.jsonl")
+                stamp = int(now * 1000)
+                while os.path.lexists(self._name(level, stamp)):
+                    stamp += 1             # two attempts within one millisecond
+                level.file = self._name(level, stamp)
             with open(level.file, "ab", opener=settings.no_links) as handle:
                 handle.write(b"\n".join(lines) + b"\n")
             self._tidy(level, now)

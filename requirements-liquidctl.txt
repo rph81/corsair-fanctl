@@ -1,0 +1,26 @@
+# The optional way to the fan controller without the kernel driver.
+# Used by `install.sh --with-liquidctl`: exactly these files are accepted.
+#
+# crcmod, docopt and smbus are not here. They exist only as source code on
+# PyPI, so the packages of the distribution are used, which are signed:
+#     apt install python3-venv python3-crcmod python3-docopt python3-smbus
+#
+# To renew: take the checksums from https://pypi.org/project/NAME/#files and
+# test with `install.sh --with-liquidctl` on a computer with the device.
+# Checksums as published by PyPI on 26.12.2026, for x86-64.
+
+liquidctl==1.16.0 \
+    --hash=sha256:9bc686c06ef8029cb7e15d2857a509704907a2722f2d18edf1d046aa4b1ba5a9
+colorlog==6.12.0 \
+    --hash=sha256:30d392604e9110045a2c2aeefc27d7a017abbab63f3a8aee594eac0801df784e
+pyusb==1.3.1 \
+    --hash=sha256:bf9b754557af4717fe80c2b07cc2b923a9151f5c08d17bdb5345dac09d6a0430
+# Python 3.11, 3.12, 3.13
+hidapi==0.16.0 \
+    --hash=sha256:a5621f3d76e0a8d75b3335864506e2f94c2086699cc3bf91f578419c84b5332b \
+    --hash=sha256:3b6657690a4df1a1c67ab8a16acb180cf87428367f2f25b364f92b0a605f0d50 \
+    --hash=sha256:0948429a371418591a2842a3110707dc462f18d1e65a52f9fadf951ffce07a07
+pillow==13.0.0 \
+    --hash=sha256:a625df9a2a5597fa5e5266e01aefc82604bb85d291e3547981e863560d75da6c \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca \
+    --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582

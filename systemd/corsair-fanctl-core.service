@@ -1,0 +1,72 @@
+[Unit]
+Description=Fan control for the Corsair Commander Pro
+Documentation=https://github.com/rph81/corsair-fanctl
+# Not after the network: the fans must not wait for it.
+After=systemd-modules-load.service
+# Version 1. Two programs must never set the same fans.
+Conflicts=corsair-fanctl.service
+# Never give up, however often it fails.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+Environment=PYTHONPATH=/opt/corsair-fanctl/current PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/
+ExecStart=__PYTHON__ -P -m fanctl.core
+# However it ends, also after a crash: no controlled fan stays slower than the
+# failsafe speed.
+ExecStopPost=__PYTHON__ -P -m fanctl.core --release
+Restart=always
+RestartSec=2
+# Only the control loop reports. If it hangs, the service is started again.
+WatchdogSec=30
+TimeoutStartSec=60
+TimeoutStopSec=30
+
+StateDirectory=corsair-fanctl
+StateDirectoryMode=0700
+# The web process needs to reach the socket in it. The socket itself is open
+# only to root and to the group fanctl-web.
+RuntimeDirectory=corsair-fanctl
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
+UMask=0077
+
+# The last program to be ended when memory runs out. If the tool of the drive
+# controller is ended instead, the service goes on.
+OOMScoreAdjust=-900
+OOMPolicy=continue
+
+# --- What it may do -------------------------------------------------------
+# It runs as root: the speeds are files in /sys that only root can write, and
+# the drive controller answers only root.
+
+# No network at all. The page is a process of its own.
+PrivateNetwork=yes
+# AF_UNIX: the socket and the journal. AF_NETLINK: how USB devices are found.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# SYS_ADMIN and SYS_RAWIO: commands to the drive controller. CHOWN: the group
+# of the socket. DAC_OVERRIDE: device files that belong to another account.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_CHOWN CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+# Programs and settings of the system are read-only. Not "strict": arcconf is
+# a closed program, and where it writes its logs is not documented.
+ProtectSystem=full
+ReadWritePaths=/etc/corsair-fanctl
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Left out on purpose, because each would stop the fan control:
+#   ProtectKernelTunables  makes /sys read-only, and with it the fan speeds
+#   PrivateDevices         hides the drive controller and the USB device
+#   ProtectClock           switches on a device list that hides them as well
+
+[Install]
+WantedBy=multi-user.target

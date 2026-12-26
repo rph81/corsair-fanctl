@@ -2,28 +2,45 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   selftest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       # One version failing must not cancel the others: each result is wanted.
       fail-fast: false
       matrix:
-        # Proxmox VE 8 ships Python 3.11 (Debian 12); PVE 9 ships 3.13
-        # (Debian 13). 3.11 is the floor; 3.9 is end-of-life and gone from
-        # current runners.
+        # Proxmox VE 8 has Python 3.11 (Debian 12), VE 9 has 3.13 (Debian 13).
         python: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Pinned to commits: a tag can be moved, a commit cannot. The version is
+      # written behind it; tools/selftest.py refuses anything that is not pinned.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - name: Self-tests
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      # Chrome is part of the runner. Without it, the page tests fail here.
+      - name: Tests
         run: python3 tools/selftest.py
-      - name: Byte-compile every module
+      - name: Every module compiles
         run: python3 -m compileall -q fanctl tools
-      - name: Shell scripts parse
-        run: bash -n install.sh && bash -n uninstall.sh
+      - name: Shell scripts
+        run: shellcheck install.sh uninstall.sh
+      - name: Units
+        run: |
+          for unit in systemd/*; do
+            sed 's|__PYTHON__|/usr/bin/python3|' "$unit" | sudo tee "/etc/systemd/system/$(basename "$unit")" >/dev/null
+          done
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin fanctl-web
+          systemd-analyze verify /etc/systemd/system/corsair-fanctl-*
