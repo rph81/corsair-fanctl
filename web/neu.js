@@ -461,9 +461,10 @@ export const encryptedAddress = (access) => (!access || access.private !== false
  * `elsewhere()` says where changes are made when this address is not encrypted:
  * undefined here, an address there, null when there is none now.
  * `own()` is tried before the dialog: true when it unlocked, false when it is not to
- * be asked for, undefined when the dialog should ask.
+ * be asked for, undefined when the dialog should ask. `ownKey()` says whether this page has a
+ * key of its own; then it is also tried when the program knows no main key (403).
  */
-export function server({ keyText, onaccess = () => {}, own = async () => undefined, elsewhere = () => undefined }) {
+export function server({ keyText, onaccess = () => {}, own = async () => undefined, ownKey = () => false, elsewhere = () => undefined }) {
   let asking = null;
   const showAddress = (address) => dialog((close) => h('div', { class: 'say' },
     h('div', { class: 'hd big' }, icon('lock', 26), 'Changes need the encrypted page'),
@@ -497,7 +498,7 @@ export function server({ keyText, onaccess = () => {}, own = async () => undefin
       if (elsewhere() !== undefined) { await askKey(); throw new ServerError(401, 'Nothing was changed.'); }
       try { return await request(method, path, body === undefined ? {} : body); }
       catch (error) {
-        if (error.status !== 401) throw error;
+        if (error.status !== 401 && !(error.status === 403 && ownKey())) throw error;
         onaccess(false);
         if (!(await askKey())) throw new ServerError(401, 'Nothing was changed.');
         return request(method, path, body === undefined ? {} : body);

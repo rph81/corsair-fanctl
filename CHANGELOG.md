@@ -65,9 +65,11 @@ takes over all settings of version 1, and `corsair-fanctl rollback
 ### Page and API
 - A page that has been open for a long time no longer overwrites newer settings.
   It asks when two devices have changed the same one.
-- **A new page**: Fans, History, Sensors, Limits and alerts, Settings. Black or
-  white, dials and bars coloured by their value, one accent colour of your choice.
-- It fits on a phone, with the menu at the bottom. Everything can be reached with
+- **A new page** with everything on it: every fan with its curve, the drives, the
+  other temperatures and the history. Limits and alerts, colours and sensor names
+  are in the settings. Black or white, dials and bars coloured by their value,
+  one accent colour of your choice.
+- It fits on a phone and fills a large monitor. Everything can be reached with
   the keyboard. Curve points can be added and removed with buttons.
 - The history shows temperatures and fan power in two graphs on one time line.
 - Manual speed on the page: turn the dial, for 30 minutes, 1 or 4 hours.

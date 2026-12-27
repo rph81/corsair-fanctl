@@ -26,8 +26,8 @@ export function history() {
   const whole = button('Show all', () => group.zoom(null), { class: 'whole' });
   const help = h('small', { class: 'help' }, 'Point at a graph to read all values. Drag across it to enlarge a part.');
   const range = segment(RANGES, state.range, (next) => { state.range = next; if (group.span) group.zoom(null); else read(true); }, 'Time');
-  const card = (title, keys, c) => h('section', { class: 'pn hg' }, h('div', { class: 'hd' }, h('h2', null, title), keys), h('div', { class: 'hol' }, c.node));
-  const node = h('div', { class: 'pg hist' }, h('div', { class: 'hx' }, range.node, whole, problem, h('span', { class: 'sp' }), help),
+  const card = (title, keys, c) => h('section', { class: 'pn hg' }, h('div', { class: 'hd' }, h('h3', null, title), keys), h('div', { class: 'hol' }, c.node));
+  const node = h('div', { class: 'hist' }, h('div', { class: 'hx' }, h('h2', null, 'History'), range.node, whole, problem, h('span', { class: 'sp' }), help),
     card('Temperatures', keysA, heat), card('Fan power in per cent', keysB, power));
 
   /** The form of a freely chosen time, turned into that of a range. */

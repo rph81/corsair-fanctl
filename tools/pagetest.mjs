@@ -13,7 +13,7 @@ import { findChrome, launch, pause, LAYOUT, TOUCH } from './browser.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), devsim = join(HERE, 'devsim.py');
 const PYTHON = process.env.PYTHON || 'python3', PORT = Number(process.env.PORT || 8396), PICTURES = process.argv[2];
-const PAGES = ['fans', 'history', 'sensors', 'limits', 'settings'];
+const PAGES = ['fans', 'settings'], ONE = '.ed[data-fan="1"]';
 if (PICTURES) mkdirSync(PICTURES, { recursive: true });
 let failures = 0;
 function check(name, actual = true, expected = true) {
@@ -54,9 +54,16 @@ const until = async (test, what, limit = 9000) => {
 async function visit(browser, sim, options) {
   const page = await browser.page(options);
   await page.open(sim.url);
-  await page.until("document.querySelectorAll('.fi').length === 5 && document.querySelectorAll('.dk').length === 4", 'the fans and the drives');
+  await page.until("document.querySelectorAll('.ed').length === 5 && document.querySelectorAll('button.dk').length === 4", 'the fans and the drives');
+  const click = page.click;
   return Object.assign(page, {
-    go: async (name) => { await page.run(`location.hash = '${name}'`); await page.until(`document.querySelector('#menu .cur').dataset.page === '${name}' && document.querySelector('main .pg')`, name); await pause(150); },
+    // A page behind another one draws rarely: let it finish scrolling before the click.
+    click: async (selector) => {
+      const moved = await page.run(`(()=>{const y=scrollY;document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'center'});return y!==scrollY})()`);
+      if (moved) await pause(250);
+      await click(selector);
+    },
+    go: async (name) => { await page.run(`location.hash = '${name}'`); await page.until(`document.querySelector('main ${name === 'fans' ? '.fans' : '.all'}')`, name); await pause(150); },
     count: (selector) => page.run(`document.querySelectorAll(${JSON.stringify(selector)}).length`),
     text: (selector) => page.run(`document.querySelector(${JSON.stringify(selector)})?.innerText || ''`),
     /** Press the button with these words. */
@@ -102,7 +109,7 @@ async function encrypted(browser, sim) {
   await page.press('Only view', 'dialog'); await closed(page);
   const safe = await visit(browser, { ...sim, url: secure.href }, { width: 390, height: 844, touch: true });
   await safe.click('#lock'); await enter(safe, sim.key); await closed(safe);
-  await safe.until("document.getElementById('lock').innerText === 'Unlocked'", 'the unlocked encrypted page');
+  await safe.until("document.getElementById('lock').textContent === 'Unlocked'", 'the unlocked encrypted page');
   check('the encrypted page is unlocked', await safe.run('location.protocol'), 'https:');
   check('and nothing is blocked there', safe.wrong(), []);
 }
@@ -118,16 +125,27 @@ async function looks(browser, sim) {
     for (const width of [768, 1024, 1280]) { await wide.size(width, 850); await pause(120); await wide.fits(`${name}, ${width} pixels`); }
     await phone.picture(`phone-${name}`); await wide.picture(`wide-${name}`);
   }
-  check('on a phone the menu is at the bottom', await phone.run("document.getElementById('menu').getBoundingClientRect().top > innerHeight - 90"));
   await phone.go('fans'); await wide.go('fans');
-  const points = '.crs .pt', before = await phone.count(points);
-  await phone.press('Add point');
+  check('everything is on one page: fans, drives, other sensors, graphs', [await wide.count('.ed .crs'), await wide.count('button.dk'), await wide.count('div.dk') > 3, await wide.count('.hg .hst')], [5, 4, true, 2]);
+  check('the single cores of the processor are left to the settings', /Core \d/.test(await wide.text('main')), false);
+  for (const old of ['limits', 'sensors']) { await wide.run(`location.hash = '${old}'`); await wide.until("document.querySelector('main .all')", old); check(`the earlier page “${old}” is a part of the settings`, await wide.count(`#${old}`), 1); await wide.go('fans'); }
+  // A large monitor: larger signs, everything side by side, and the mouse still meets what it points at.
+  for (const [width, height] of [[2560, 1300], [3840, 2010]]) { await wide.size(width, height); await pause(400); await wide.fits(`large monitor, ${width} pixels`); }
+  await wide.until("new Set([...document.querySelectorAll('.ed')].map(e=>Math.round(e.getBoundingClientRect().top))).size === 1", 'all fans side by side');
+  await wide.go('settings'); await wide.fits('settings, large monitor'); await wide.picture('large-settings'); await wide.go('fans'); await wide.picture('large-fans');
+  const at = await wide.spot(`${ONE} .crs .pt[data-i="2"]`);
+  await wide.drag(at, [at[0], at[1] - 40]);
+  const after = await wide.spot(`${ONE} .crs .pt[data-i="2"]`);
+  check('a point follows the mouse', Math.abs(after[1] - at[1] + 40) < 6);
+  await wide.press('Discard'); await wide.size(1280, 850); await pause(300);
+  const points = `${ONE} .crs .pt`, before = await phone.count(points);
+  await phone.click(`${ONE} [aria-label="Add point"]`);
   check('a point is added with a button', await phone.count(points), before + 1);
-  check('the new point is selected', await phone.count('.crs .pt.cur'), 1);
-  await phone.press('Remove point');
+  check('the new point is selected', await phone.count(`${ONE} .crs .pt.cur`), 1);
+  await phone.click(`${ONE} [aria-label="Remove point"]`);
   check('a point is removed with a button', await phone.count(points), before);
-  check('without a selected point there is nothing to remove', await phone.run("[...document.querySelectorAll('.pts button')].pop().disabled"));
-  for (const [selector, label] of [['[data-do=more]', 'More settings'], ['[data-do=sensors]', 'Sensors'], ['.dk', 'Drive 1'], ['#lock', 'Unlock changes']]) {
+  check('without a selected point there is nothing to remove', await phone.run("document.querySelector('.pts [aria-label=\"Remove point\"]').disabled"));
+  for (const [selector, label] of [['[data-do=more]', 'More settings'], ['[data-do=sensors]', 'Sensors'], ['button.dk', 'Drive 1'], ['#lock', 'Unlock changes']]) {
     await phone.click(selector); await asks(phone, label);
     check(`the window “${label}” fits on a phone`, await phone.run("(()=>{const d=document.querySelector('dialog[open]'),r=d.getBoundingClientRect();return [r.left>=0,r.right<=innerWidth,r.bottom<=innerHeight,d.scrollWidth<=d.clientWidth,/null|undefined|NaN/.test(d.innerText)]})()"), [true, true, true, true, false]);
     await phone.picture(`phone-${label}`); await phone.key('Escape'); await closed(phone);
@@ -137,14 +155,16 @@ async function looks(browser, sim) {
   check('nothing is reported so far', await wide.run("document.getElementById('notes').hidden"));
   await sim.elsewhere({ control: { stall_seconds: 10 } });
   sim.fault('--stop-fan', '2', '--drop-sensor', 'cpro:temp3');
-  await wide.until("document.querySelectorAll('.fi')[1].innerText.includes('Not turning')", 'the stopped fan', 40000);
-  await wide.until("document.querySelectorAll('.fi')[3].innerText.includes('Sensor missing')", 'the missing sensor', 9000);
+  await wide.until("document.querySelectorAll('.ed')[1].innerText.includes('Not turning')", 'the stopped fan', 40000);
+  await wide.until("document.querySelectorAll('.ed')[3].innerText.includes('Sensor missing')", 'the missing sensor', 9000);
   check('the stopped fan is named at the top', /Processor.*has stopped/.test(await wide.text('#notes')));
-  check('the two-wire fan is not reported', /Not turning/.test(await wide.run("document.querySelectorAll('.fi')[4].innerText")), false);
+  check('the two-wire fan is not reported', /Not turning/.test(await wide.run("document.querySelectorAll('.ed')[4].innerText")), false);
   await wide.picture('wide-fault');
-  await wide.go('sensors');
-  check('the missing sensor says since when', /No answer[\s\S]*since \d\d:\d\d, last value/.test(await wide.text('main')));
-  await wide.fits('sensors with a fault');
+  check('the missing sensor is marked among the temperatures', /no answer/.test(await wide.text('.vals')));
+  await wide.fits('fans with a fault');
+  await wide.go('settings');
+  check('the missing sensor says since when', /No answer[\s\S]*since \d\d:\d\d, last value/.test(await wide.text('#sensors')));
+  await wide.fits('settings with a fault');
   check('no script error and nothing blocked on the phone', phone.wrong(), []);
   check('no script error and nothing blocked on the computer', wide.wrong(), []);
 }
@@ -155,7 +175,8 @@ async function works(browser, sim) {
   const keep = "document.querySelector('[data-do=save]')";
   await rename(page, 'First');
   check('a change waits to be saved', await page.run(`${keep}.disabled`), false);
-  check('the menu shows that something is not saved', await page.count('#menu .un'), 1);
+  await page.go('settings'); check('the settings show that something on the main page is not saved', await page.count('#done.un'), 1); await page.go('fans');
+  check('and it is still there', await page.run(`${keep}.disabled`), false);
   await page.click('[data-do=save]'); await enter(page, 'not-the-key');
   await page.until("document.querySelector('dialog [role=alert]').textContent.includes('not correct')", 'the answer to a wrong key');
   await page.press('Only view', 'dialog'); await closed(page);
@@ -205,7 +226,7 @@ async function works(browser, sim) {
   check('the curve is used again', (await sim.state()).fans[0].until, null);
 
   // Sensors: a name, the original name again, and the graph.
-  await page.go('sensors');
+  await page.go('settings');
   const field = '[aria-label="Name of Commander Pro · Probe 2"]';
   await page.fill(field, 'Drive cage'); await until(async () => (await sim.saved()).sensor_names['cpro:temp2'] === 'Drive cage', 'the name');
   await page.fill(field, ''); await page.run(`document.querySelector('${field}').dispatchEvent(new Event('change'))`);
@@ -214,7 +235,7 @@ async function works(browser, sim) {
   await page.press('Add to graph'); await until(async () => (await sim.saved()).ui.chart_sensors.length === 1, 'the sensor in the graph');
 
   // The history: lines on and off, enlarging, and back.
-  await page.go('history');
+  await page.go('fans');
   await page.until("document.querySelectorAll('.hg')[1].querySelectorAll('circle').length === 5", 'five fans in the graph');
   await page.click('.hg:last-child .chs button');
   check('a name switches its line off', await page.run("document.querySelectorAll('.hg')[1].querySelectorAll('.hst circle').length"), 4);
@@ -227,7 +248,7 @@ async function works(browser, sim) {
   await page.press('7 days'); await page.until("/\\d\\d\\.\\d\\d\\./.test(document.querySelector('.hst').textContent)", 'seven days');
 
   // Limits with the keyboard.
-  await page.go('limits');
+  await page.go('settings');
   await page.run("document.querySelector('[data-mark=\"drive warn\"]').focus()"); await page.key('ArrowLeft'); await page.key('ArrowLeft');
   check('a limit is not used before it is saved', (await sim.state()).limits.drive.warn, 60);
   await page.click('[data-do=save]'); await until(async () => (await sim.state()).limits.drive.warn === 58, 'the new limit');
@@ -236,10 +257,14 @@ async function works(browser, sim) {
   await page.run("document.querySelector('[data-mark=\"drive full\"]').focus()"); for (let i = 0; i < 9; i++) await page.key('ArrowRight');
   await page.click('[data-do=save]'); await page.until("document.querySelector('#toast.on.bad')?.textContent.includes('74')", 'the refusal of a limit above that of the drives');
   check('a refused limit is not used', (await sim.state()).limits.drive.full, 66);
+  await page.go('fans'); check('the main page shows a limit that is not saved', await page.count('#open.un'), 1); await page.go('settings');
   await page.press('Discard');
 
+  // Outputs without a fan are shown on request.
+  await page.run("[...document.querySelectorAll('#general [role=switch]')].find(b=>b.textContent.startsWith('Show outputs')).click()");
+  await page.go('fans'); check('an output without a fan can be shown', await page.count('.ed'), 6); await page.go('settings');
+
   // Small settings are saved at once.
-  await page.go('settings');
   await page.press('White'); await until(async () => (await sim.saved()).ui.theme === 'light', 'the surface');
   await page.click('[aria-label=Orange]'); await until(async () => (await sim.saved()).ui.accent === '#ff8800', 'the accent colour');
   check('the page has the new look', await page.run("[document.documentElement.style.colorScheme, document.documentElement.style.getPropertyValue('--acc')]"), ['light', '#ff8800']);
@@ -253,7 +278,8 @@ async function works(browser, sim) {
 let browser;
 try {
   browser = await launch();
-  const parts = await Promise.allSettled([[looks, PORT], [works, PORT + 1]].map(async ([part, port]) => part(browser, await simulate(port))));
+  // ONLY=looks or ONLY=works runs one part alone.
+  const parts = await Promise.allSettled([[looks, PORT], [works, PORT + 1]].filter(([p]) => !process.env.ONLY || p.name === process.env.ONLY).map(async ([part, port]) => part(browser, await simulate(port))));
   for (const part of parts) if (part.status === 'rejected') check(`stopped: ${part.reason.stack}`, false);
 } catch (error) {
   check(`stopped: ${error.message}`, false);

@@ -45,6 +45,8 @@ export async function launch(chrome = findChrome()) {
     });
     await Promise.all([q('Runtime.enable'), q('Page.enable'), q('Log.enable'), q('Security.enable')]);
     await q('Security.setIgnoreCertificateErrors', { ignore: true });
+    // Tabs behind another one are otherwise slowed down and not told about a new size.
+    await q('Emulation.setFocusEmulationEnabled', { enabled: true });
     const size = (w, h, mobile = touch) => Promise.all([
       q('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile }), q('Emulation.setTouchEmulationEnabled', { enabled: mobile })]);
     await size(width, height);

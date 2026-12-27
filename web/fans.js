@@ -1,6 +1,7 @@
-/* The page of the fans: all of them at a glance, one of them opened, and the drives. */
+/* The page: every fan with its curve, all temperatures, and the history. */
 
 import { ago, bar, button, clock, curveEditor, degrees, dial, dialog, facts, h, icon, isNumber, segment, stepper, toast, toggle, valueColour, whole } from './neu.js';
+import { history } from './history.js';
 import { app, command, connected, edit, fanSettings, nameOf, put, saveFan, sensorOf, state } from './core.js';
 
 const LASTS = [[1800, '30 min'], [3600, '1 h'], [14400, '4 h']];
@@ -37,61 +38,39 @@ function fullFrom(sensors) {
   return limits.length ? Math.min(...limits) : null;
 }
 
-export function fans() {
-  let open = null, editor = null, showAll = false, shape = '';
-  const list = h('div', { class: 'fl' }), names = h('div', { class: 'fnames' }), place = h('div', { class: 'pn ed' }), rows = new Map();
-  const others = h('small'), more = button('Show', () => { showAll = !showAll; app.render(); }, { class: 'low' }), rest = h('div', { class: 'rest' }, others, more);
-  const store = drives();
-  const node = h('div', { class: 'pg fans' }, h('div', { class: 'mid' }, h('div', { class: 'side' }, names, list, rest), place), store.node);
-  const show = (index) => { state.fan = index; app.render(); };
+/** How many go side by side in `room`, without a lonely one in the last row. */
+function columns(count, room, each) {
+  const most = Math.max(1, Math.floor(room / each));
+  return count <= most ? count : Math.ceil(count / Math.ceil(count / most));
+}
 
-  function row(fan) {
-    const d = dial({ size: 66 }), name = h('b'), note = h('small'), side = h('span', { class: 'st' });
-    const item = h('button', { type: 'button', class: 'fi', onclick: () => show(fan.index) }, d.node, h('span', { class: 'who' }, name, note), side);
-    let last = '';
-    return { node: item, update(f) {
-      const what = status(f), unsaved = state.drafts.has(f.index), key = what.join() + unsaved;
-      d.update({ value: f.connected ? f.duty : null, fault: f.stopped });
-      put(name, fanSettings(f.index).name);
-      put(note, [f.connected && isNumber(f.control_temp) ? degrees(f.control_temp) : '', f.connected ? speed(f) : ''].filter(Boolean).join(' · '));
-      if (key !== last) { last = key; side.replaceChildren(mark(what), unsaved ? h('small', { class: 'ca' }, 'not saved') : ''); }
-      item.classList.toggle('cur', f.index === open); item.setAttribute('aria-pressed', f.index === open);
-    } };
-  }
-
-  return { node, remove() { editor?.remove(); }, update() {
-    const all = state.snapshot.fans, there = all.filter(connected), away = all.filter((f) => !f.connected);
-    const visible = showAll || !there.length ? all : there;
-    if (!visible.some((f) => f.index === state.fan)) state.fan = visible[0]?.index ?? null;
-    const now = visible.map((f) => f.index).join();
+export function overview() {
+  let shape = '';
+  const cards = new Map(), place = h('div', { class: 'cards' }), values = temperatures(), past = history();
+  const node = h('div', { class: 'pg fans' }, place, values.node, past.node);
+  const clear = () => { for (const card of cards.values()) card.remove(); cards.clear(); };
+  return { node, remove() { clear(); past.remove(); }, update() {
+    const all = state.snapshot.fans, there = all.filter(connected);
+    const visible = state.showAll || !there.length ? all : there, now = visible.map((f) => f.index).join();
     if (now !== shape) {
-      shape = now; rows.clear();
-      for (const f of visible) rows.set(f.index, row(f));
-      list.replaceChildren(...[...rows.values()].map((r) => r.node));
+      shape = now; clear();
+      for (const f of visible) cards.set(f.index, fanCard(f.index));
+      place.replaceChildren(...[...cards.values()].map((card) => card.node));
     }
-    if (state.fan !== open) { editor?.remove(); open = state.fan; editor = open === null ? null : fanEditor(open); place.replaceChildren(...(editor ? editor.nodes : [])); }
-    for (const f of visible) rows.get(f.index).update(f);
-    // On a phone the names take the place of the list.
-    const words = visible.map((f) => [f.index, fanSettings(f.index).name, f.stopped || f.missing.length > 0, f.index === open]), text = JSON.stringify(words);
-    if (names.dataset.text !== text) {
-      names.dataset.text = text;
-      names.replaceChildren(h('div', { class: 'sgm', role: 'group', 'aria-label': 'Fans' }, words.map(([index, name, bad, on]) => h('button', { type: 'button', class: `${on ? 'cur' : ''} ${bad ? 'cb' : ''}`, 'aria-pressed': on, onclick: () => show(index) }, name))));
-    }
-    rest.hidden = !away.length || !there.length;
-    put(others, away.length === 1 ? `Fan ${away[0].index} is not connected.` : `Fans ${away.map((f) => f.index).join(' and ').replace(/ and (?=.* and )/g, ', ')} are not connected.`);
-    put(more, showAll ? 'Hide' : 'Show');
-    editor?.update(); store.update();
+    place.style.setProperty('--k', columns(visible.length, state.room[0] - 32, 420));
+    for (const card of cards.values()) card.update();
+    values.update(); past.update();
   } };
 }
 
 let lasts = 3600;                              // how long a manual speed is to last
 
-function fanEditor(index) {
+function fanCard(index) {
   let timer = null, held = 0, label = '', footer = '', body = '', chips = '', asked = null;
   const now = () => Date.now() / 1000;
   const manual = (duty, seconds) => command(`/api/fan/${index}/override`, { duty: Math.round(duty), seconds: Math.round(seconds) });
   const left = () => Math.min(14400, Math.max(60, (find(index)?.until || now() + lasts) - now()));
-  const d = dial({ size: 206, label: 'Fan power in per cent', onturn(value, done) {
+  const d = dial({ size: 150, label: 'Fan power in per cent', onturn(value, done) {
     // Sent while turning, but not for every pixel. The time that is left stays.
     held = Date.now(); clearTimeout(timer);
     const send = () => { if (find(index)?.override) manual(value, left()); };
@@ -100,15 +79,17 @@ function fanEditor(index) {
   const mode = h('div', { class: 'md' }), after = h('div', { class: 'chs lasts' }), note = h('small', { class: 'why' });
   const title = h('h2'), state2 = h('span', { class: 'st' }), points = h('div', { class: 'chs pts' }), hol = h('div', { class: 'hol' }), follows = h('div', { class: 'chs fo' });
   const curve = curveEditor({ label: 'Fan curve', onchange: (next) => edit(index, { curve: next }), onselect: () => drawPoints() });
-  const add = button([icon('plus', 16), 'Add point'], () => curve.add()), less = button([icon('minus', 16), 'Remove point'], () => curve.remove());
+  const long = (text) => h('span', { class: 'lng' }, text);
+  const add = button([icon('plus', 16), long('Add point')], () => curve.add(), { 'aria-label': 'Add point', title: 'Add point' }), less = button([icon('minus', 16), long('Remove point')], () => curve.remove(), { 'aria-label': 'Remove point', title: 'Remove point' });
   points.append(add, less);
-  const identify = button('Find this fan', async () => {
+  const identify = button(h('span', null, 'Find', long(' this fan')), async () => {
     if (await command(`/api/fan/${index}/identify`, { duty: 100, seconds: 5 })) toast(`${fanSettings(index).name} runs at full speed for 5 seconds.`);
-  });
+  }, { title: 'It runs at full speed for 5 seconds' });
   const undo = button('Discard', () => { state.drafts.delete(index); curve.update({ points: fanSettings(index).curve }); app.render(); });
   const keep = button('Save', () => saveFan(index), { class: 'go', 'data-do': 'save' });
-  const foot = h('div', { class: 'chs ft' }, follows, h('span', { class: 'sp' }), identify, button('More settings', () => moreSettings(index), { 'data-do': 'more' }), undo, keep);
-  const nodes = [h('div', { class: 'l' }, d.node, mode, after, note), h('div', { class: 'r' }, h('div', { class: 'hd' }, title, state2), points, hol, foot)];
+  const foot = h('div', { class: 'chs ft' }, points, identify, h('span', { class: 'sp' }), button(h('span', null, 'More', long(' settings')), () => moreSettings(index), { 'data-do': 'more' }), undo, keep);
+  const node = h('section', { class: 'pn ed', 'data-fan': index }, h('div', { class: 'hd' }, title, state2),
+    h('div', { class: 'now' }, d.node, h('div', { class: 'by' }, mode, after, note, follows)), hol, foot);
   const drawPoints = () => { less.disabled = fanSettings(index).curve.length < 3 || curve.chosen < 0; add.disabled = fanSettings(index).curve.length >= 24; };
 
   function pick(next) {
@@ -118,7 +99,7 @@ function fanEditor(index) {
     asked = { next, until: Date.now() + 4000 };
   }
 
-  return { nodes, remove() { clearTimeout(timer); curve.destroy(); }, update() {
+  return { node, remove() { clearTimeout(timer); curve.destroy(); }, update() {
     const f = find(index), cfg = fanSettings(index), what = status(f), byHand = f.override && f.reason !== 'test';
     if (asked && (asked.next === 'manual') === byHand) asked = null;
     if (!d.turning && Date.now() - held > 1500) d.update({ value: f.connected ? f.duty : null, text: undefined, sub: f.connected ? speed(f) : 'not connected', fault: f.stopped, turn: byHand });
@@ -137,11 +118,12 @@ function fanEditor(index) {
       after.replaceChildren(...(byHand ? [h('small', null, `${MODES[cfg.mode]} again after`), ...LASTS.map(([seconds, word]) => button(word, () => { lasts = seconds; manual(find(index).duty, seconds); }, { class: seconds === lasts ? 'cur' : '' }))] : []));
     }
     put(note, what[3] || (byHand ? `Turn the dial. ${MODES[cfg.mode]} again at ${clock(new Date(f.until * 1000))}.`
-      : f.two_wire ? 'This fan has no speed wire. Its temperature is watched instead.' : 'The dial can be turned in Manual.'));
+      : f.two_wire ? 'This fan has no speed wire. Its temperature is watched instead.' : ''));
     note.classList.toggle('cb', what[0] === 'cb');
     const info = state.snapshot.device?.fans.find((x) => x.index === index)?.note;
     put(title, cfg.name); note.title = info || '';
     if (info && !what[3]) put(note, info);
+    note.hidden = !note.textContent;
     const word = what.join(); if (state2.dataset.word !== word) { state2.dataset.word = word; state2.replaceChildren(mark(what)); }
 
     const kind = cfg.enabled ? cfg.mode : 'none';
@@ -160,7 +142,7 @@ function fanEditor(index) {
       chips = linked;
       const ask = () => sensorDialog(index);
       follows.replaceChildren(...(kind !== 'curve' ? [] : [h('small', null, cfg.sensors.length > 1 ? { max: 'Follows the hottest of', avg: 'Follows the average of', min: 'Follows the coolest of' }[cfg.mix] : 'Follows'),
-        ...cfg.sensors.map((id) => button(nameOf(id), ask, { class: 'cur' })), button([icon('plus', 16), 'Sensor'], ask, { 'data-do': 'sensors' })]));
+        ...cfg.sensors.map((id) => button(nameOf(id), ask, { class: 'cur' })), button([icon('plus', 16), h('span', { class: 'lng' }, 'Sensor')], ask, { 'data-do': 'sensors', 'aria-label': 'Choose the sensors', title: 'Choose the sensors' })]));
     }
     identify.disabled = !f.connected || !cfg.enabled;
     const unsaved = state.drafts.has(index); keep.disabled = !unsaved; undo.hidden = !unsaved;
@@ -213,40 +195,75 @@ function moreSettings(index) {
       line('Speed signal', segment([[false, 'With'], [true, '2-wire fan']], cfg.two_wire, (two_wire) => edit(index, { two_wire }), 'Speed signal')),
       line('Connection', segment([[null, 'Automatic'], ['dc', '3-pin'], ['pwm', '4-pin']], cfg.force_mode, (force_mode) => edit(index, { force_mode }), 'Connection')),
       h('small', { class: 'wrap' }, 'A 2-wire fan cannot report its speed, so it is never reported as stopped. Change the connection only if a fan is not detected.'),
-      h('div', { class: 'chs end' }, h('small', { class: 'sp wrap' }, 'The changes are used once they are saved on the page of the fan.'), button('Done', () => close(), { class: 'go', autofocus: true }))];
+      h('div', { class: 'chs end' }, h('small', { class: 'sp wrap' }, 'The changes are used once they are saved on the card of the fan.'), button('Done', () => close(), { class: 'go', autofocus: true }))];
   }, 'More settings');
 }
 
 // ----------------------------------------------------------------- drives
 
+/** Everything that is measured: the drives, and beside them the other sensors. */
+function temperatures() {
+  const disks = drives(), others = sensorTiles(), node = h('div', { class: 'vals' }, disks.node, others.node);
+  return { node, update() {
+    disks.update(); others.update();
+    const parts = [disks, others].filter((part) => !part.node.hidden).map((part) => `${Math.max(3, part.count)}fr`);
+    node.style.setProperty('--parts', state.room[0] >= 1700 ? parts.join(' ') : '1fr');
+    for (const part of [disks, others]) if (part.count) part.row.style.setProperty('--k', columns(part.count, part.row.clientWidth + 12, 116));
+  } };
+}
+
+function tileOf(onclick) {
+  const name = h('small'), value = h('b'), b = bar(0), note = h('small', { class: 'more' });
+  const node = onclick ? h('button', { type: 'button', class: 'dk', onclick }, name, value, b.node, note) : h('div', { class: 'dk' }, name, value, b.node, note);
+  return { node, set(title, t, share, text = '', bad = false) {
+    put(name, title); name.title = title; put(value, isNumber(t) ? degrees(t, 0) : 'no value');
+    b.update(isNumber(t) ? share : null, isNumber(t) ? valueColour(t, 'temp') : null);
+    put(note, text); note.title = text; note.hidden = !text; note.classList.toggle('cb', bad);
+  } };
+}
+
+function sensorTiles() {
+  let shape = null, count = 0;
+  const note = h('small'), row = h('div', { class: 'dks' }), tiles = new Map(), node = h('section', { class: 'pn drv' }, h('div', { class: 'hd' }, h('h2', null, 'Temperatures'), note), row);
+  // The cores of a processor follow its own value; they are listed in the settings.
+  const core = (s) => s.kind === 'processor' && / Core \d+$/.test(s.default_label || s.label);
+  return { node, row, get count() { return count; }, update() {
+    const used = new Set([...state.config.fans.flatMap((f) => (f.enabled ? f.sensors : [])), ...state.config.ui.chart_sensors]);
+    const all = state.snapshot.sensors.filter((s) => s.kind !== 'drive' && (used.has(s.id) || (!core(s) && !s.id.endsWith(':max')))), now = all.map((s) => s.id).join();
+    count = all.length; node.hidden = !count;
+    if (now !== shape) { shape = now; tiles.clear(); for (const s of all) tiles.set(s.id, tileOf()); row.replaceChildren(...[...tiles.values()].map((t) => t.node)); }
+    put(note, `read ${ago(state.snapshot.loop_age)}`);
+    for (const s of all) {
+      const t = state.snapshot.temps[s.id], full = state.snapshot.limits[s.kind]?.full || 100;
+      tiles.get(s.id).set(nameOf(s.id), t, t / full * 100, s.missing ? 'no answer' : '', s.missing);
+    }
+  } };
+}
+
 function drives() {
-  let shape = null;
+  let shape = null, count = 0;
   const note = h('small'), row = h('div', { class: 'dks' }), problem = h('div', { class: 'stl', hidden: true }), tiles = new Map();
   const node = h('section', { class: 'pn drv' }, h('div', { class: 'hd' }, h('h2', null, 'Drives'), note), problem, row);
   const title = (drive) => (sensorOf(drive.id) ? nameOf(drive.id) : drive.slot === null ? `Drive ${drive.channel}:${drive.device}` : `Drive ${drive.slot}`);
-  function tile(drive) {
-    const name = h('small'), value = h('b'), b = bar(0), warn = h('small', { class: 'cb' });
-    return { node: h('button', { type: 'button', class: 'dk', onclick: () => driveDialog(drive.id, title(drive)) }, name, value, b.node, warn), update(d) {
-      const limit = d.temperature_threshold || state.snapshot.limits.drive.reported || 74, t = d.temperature;
-      put(name, title(d)); put(value, isNumber(t) ? degrees(t, 0) : 'no value');
-      b.update(isNumber(t) ? t / limit * 100 : null, isNumber(t) ? valueColour(t, 'temp') : null);
-      put(warn, d.smart_warning ? 'reports a fault' : ''); warn.hidden = !d.smart_warning;
-    } };
-  }
-  return { node, update() {
+  return { node, row, get count() { return count; }, update() {
     const s = state.snapshot.storage, limit = state.snapshot.limits.drive;
     node.hidden = !s?.enabled;
     if (!s?.enabled) return;
     const text = s.error || (s.controller_error ? `Controller card: ${s.controller_error}` : '') || (s.stale ? 'These values are old. The fans do not slow down until there are new ones.' : '');
     problem.hidden = !text; if (problem.dataset.text !== text) { problem.dataset.text = text; problem.replaceChildren(icon('warn'), h('span', null, text)); }
-    put(note, [isNumber(limit?.reported) ? `limit ${Math.round(limit.reported)}°` : '', limit ? `full fan speed from ${Math.round(limit.full)}°` : '', `read ${ago(s.age)}`].filter(Boolean).join(' · '));
+    put(note, [limit ? `full fan speed from ${Math.round(limit.full)}°` : '', `read ${ago(s.age)}`].filter(Boolean).join(' · '));
     const now = s.drives.map((d) => d.id).join();
+    count = s.drives.length;
     if (now !== shape) {
       shape = now; tiles.clear();
-      for (const d of s.drives) tiles.set(d.id, tile(d));
+      for (const d of s.drives) tiles.set(d.id, tileOf(() => driveDialog(d.id, title(d))));
       row.replaceChildren(...[...tiles.values()].map((t) => t.node));
     }
-    for (const d of s.drives) tiles.get(d.id).update(d);
+    for (const d of s.drives) {
+      const most = d.temperature_threshold || limit?.reported || 74;
+      const more = [isNumber(d.temperature_max) ? `peak ${degrees(d.temperature_max, 0)}` : '', isNumber(d.usage_remaining) ? `life ${Math.round(d.usage_remaining)} %` : ''].filter(Boolean).join('\n');
+      tiles.get(d.id).set(title(d), d.temperature, d.temperature / most * 100, d.smart_warning ? 'reports a fault' : more, d.smart_warning);
+    }
   } };
 }
 

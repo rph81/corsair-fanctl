@@ -3,10 +3,10 @@
 import { button, dialog, encryptedAddress, h, server, ServerError, setLook, toast } from './neu.js';
 
 export const state = {
+  showAll: false,          // also outputs without a fan
   snapshot: null,          // the last answer of /api/state
   config: null,            // the settings with their revision, never changed in place
   page: 'fans',
-  fan: null,               // the fan that is open
   drafts: new Map(),       // changed and not yet saved: fan number -> {base, changes}
   limits: null,            // the same for the page of the limits
   range: '1h', shown: {},  // the graphs: time, and which lines were switched on or off
@@ -110,6 +110,14 @@ export function patch(changes) {
 /** A command to a fan. True when it was carried out. */
 export async function command(path, body) {
   try { await link.change('POST', path, body); return true; } catch (error) { explain(error); return false; } finally { app.poll(); }
+}
+
+/** A large monitor gets half of its room as larger signs and the other half as wider pages. */
+export function enlarge() {
+  const scale = innerWidth > 1180 ? Math.min(2.5, Math.max(1, (1 + Math.min(innerWidth / 1440, innerHeight / 860)) / 2)) : 1;
+  const root = document.documentElement.style;
+  state.room = [innerWidth / scale, innerHeight / scale];
+  root.setProperty('zoom', scale); root.setProperty('--vh', `${innerHeight / scale / 100}px`);
 }
 
 export function applyLook() {

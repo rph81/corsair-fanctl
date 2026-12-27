@@ -15,7 +15,7 @@ SmartHBA or SmartRAID controller** (read with `arcconf`). Linux does not see
 these drives as temperature sensors, so other fan tools cannot follow them.
 Developed with an HP Microsemi/Adaptec SmartHBA 2100-4i4e.
 
-![the page of the fans: all fans on the left, one of them opened with its dial and curve, the drives below](docs/screenshot.png)
+![the main page: every fan with its dial and curve, below them the drives, the other temperatures and the history](docs/screenshot.png)
 
 - Six channels, each following a **curve**, at a **fixed** speed or **off**.
 - A curve can follow any temperature of the host: the probes of the Commander
@@ -76,24 +76,23 @@ published beside it: `sha256sum -c corsair-fanctl-<version>.tar.gz.sha256`.
 **At first every fan runs at 80 %**, because none has a temperature to follow
 yet. For each fan that you use:
 
-1. Open it on the page **Fans** and press **Find this fan** to see which one it
-   is. It runs at full speed for five seconds. The page asks for the key once.
+1. Press **Find this fan** on its card to see which one it is. It runs at full speed for five seconds. The page asks for the key once.
 2. Give it a name under **More settings**, and choose what it follows with
    **+ Sensor**.
 3. Shape the curve and press **Save**.
 
-Then mark every 2-wire fan under **Settings**, and press **Send a test** under
-**Limits and alerts** to see whether e-mail arrives.
+Then mark every 2-wire fan under **Settings**, and press **Send a test**
+there to see whether e-mail arrives.
 
 ### The page
 
 | | |
 |---|---|
-| **Fans** | all fans at a glance, one of them opened. Drag the points of its curve, or select one and use the arrow keys. **Manual** lets you turn the dial for 30 minutes, 1 or 4 hours; then the curve is used again. Below are the drives; press one for its details. |
-| **History** | temperatures and fan power, from 15 minutes to 7 days. Point at a graph to read all values, drag across it to enlarge a part, press a name to hide its line. |
-| **Sensors** | a name for each sensor, and what appears in the history |
-| **Limits and alerts** | when you get a message, and when the fans run at full speed |
-| **Settings** | black or white, colours, access, 2-wire fans, the safe speed |
+| **Main page** | everything at a glance. Each fan has a card: drag the points of its curve, or select one and use the arrow keys. **Manual** lets you turn the dial for 30 minutes, 1 or 4 hours; then the curve is used again. Below are the drives (press one for model, serial number, slot, limit, hours and state), the other temperatures, and the history from 15 minutes to 7 days. Point at a graph to read all values, drag across it to enlarge a part, press a name to hide its line. |
+| **Settings** | limits and alerts, black or white, colours, access, 2-wire fans, the safe speed, outputs without a fan, and a name for each sensor |
+
+On a large monitor everything is enlarged and fits side by side. On a phone the
+cards are one below the other.
 
 ## Update
 

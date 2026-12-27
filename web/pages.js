@@ -1,4 +1,4 @@
-/* Sensors, Limits and alerts, Settings. */
+/* The settings: limits and alerts, the program itself, and the names of the sensors. */
 
 import { accentPicker, ago, button, clamp, clock, confirmDialog, day, degrees, facts, h, icon, isNumber, segment, stepper, toast, toggle, valueColour, valueInk } from './neu.js';
 import { app, command, explain, link, list, nameOf, patch, put, save, shortName, state } from './core.js';
@@ -15,14 +15,14 @@ const rename = (id, name) => save((config) => {
   return { sensor_names: name ? { ...others, [id]: name } : others };
 });
 
-export function sensors() {
+function sensors() {
   let shape = '';
   const sides = [h('div', { class: 'col' }), h('div', { class: 'col' })], rows = new Map(), notes = [];
   const reset = button('Original names', async () => {
     if (!(await confirmDialog('Original names', 'Every name that was given on this page is removed.', 'Remove the names'))) return;
     try { await save(() => ({ sensor_names: {} })); toast('The sensors have their original names again.'); } catch (error) { explain(error); }
   }, { class: 'low' });
-  const node = h('div', { class: 'pg sens' }, h('div', { class: 'hx' }, h('p', { class: 'sub' }, 'Give each sensor a name you recognise, and choose what appears in the history.'), h('span', { class: 'sp' }), reset), h('div', { class: 'two' }, sides));
+  const node = h('section', { class: 'part sens', id: 'sensors' }, h('div', { class: 'hx' }, h('h2', null, 'Sensors'), h('span', { class: 'sp' }), reset), h('p', { class: 'sub' }, 'Give each sensor a name you recognise, and choose what appears in the history.'), h('div', { class: 'two' }, sides));
 
   function row(sensor) {
     const { id } = sensor, field = h('input', { class: 'fld', maxlength: 40, 'aria-label': `Name of ${sensor.default_label || sensor.label}`, onchange: async () => {
@@ -64,7 +64,7 @@ export function sensors() {
         if (!mine.length) continue;
         mine.forEach((s) => { left.delete(s); rows.set(s.id, row(s)); });
         const note = h('small'); notes.push([note, mine[0].source === 'storage']);
-        sides[side].append(h('section', { class: 'pn' }, h('div', { class: 'hd' }, h('h2', null, title), note), mine.map((s) => rows.get(s.id).node)));
+        sides[side].append(h('section', { class: 'pn' }, h('div', { class: 'hd' }, h('h3', null, title), note), mine.map((s) => rows.get(s.id).node)));
       }
       if (!all.length) sides[0].append(h('section', { class: 'pn' }, 'No temperature sensor has been found yet.'));
     }
@@ -78,7 +78,7 @@ export function sensors() {
 
 const LOW = 35, HIGH = 120;
 
-export function limits() {
+function limits() {
   const rows = new Map(), place = h('div', { class: 'lim' }), changes = () => state.limits?.changes || {};
   const keep = button('Save', async () => {
     const draft = state.limits;
@@ -105,13 +105,13 @@ export function limits() {
   const mail = button('', () => set('alarms', 'email', !chosen('alarms', 'email')), { 'data-do': 'mail' });
   const test = button('Send a test', async () => { if (await command('/api/alarms/test', {})) toast('A test message is on its way.'); });
   const waiting = h('small', { class: 'ca' });
-  const node = h('div', { class: 'pg lims' }, h('div', { class: 'hx' }, h('p', { class: 'sub' }, 'Drag a circle to move a limit, then save.'), h('span', { class: 'sp' }), undo, keep),
+  const node = h('section', { class: 'part lims', id: 'limits' }, h('div', { class: 'hx' }, h('h2', null, 'Limits and alerts'), h('span', { class: 'sp' }), undo, keep), h('p', { class: 'sub' }, 'Drag a circle to move a limit, then save.'),
     h('ul', { class: 'pn lgd', 'aria-label': 'Legend' },
       h('li', null, h('i', { class: 'now' }), h('span', null, h('b', null, 'Bar'), 'The temperature now. Its colour goes from green to red with the heat, as on the dials.')),
       h('li', null, h('i', { class: 'ring warn' }), h('span', null, h('b', null, 'Message at'), 'You are told: on this page at once, by e-mail if it lasts a minute. The fans follow their curves.')),
       h('li', null, h('i', { class: 'ring full' }), h('span', null, h('b', null, 'Full speed at'), 'The fans act: all that follow this sensor run at 100 %, until it is 3° cooler.'))),
-    place, h('section', { class: 'pn lm' }, h('div', null, h('h2', null, 'Stopped fan'), h('small', null, 'Only for fans with a speed signal')), h('div', { class: 'chs' }, h('small', null, 'Alarm after'), seconds.node)),
-    h('section', { class: 'pn lm' }, h('div', null, h('h2', null, 'Alerts go to'), h('small', null, 'One message when it starts, one when it ends')), h('div', { class: 'chs' }, mail, test, waiting, h('small', { class: 'wrap' }, 'Home Assistant reads the alarms of this program by itself.'))));
+    place, h('section', { class: 'pn lm' }, h('div', null, h('h3', null, 'Stopped fan'), h('small', null, 'Only for fans with a speed signal')), h('div', { class: 'chs' }, h('small', null, 'Alarm after'), seconds.node)),
+    h('section', { class: 'pn lm' }, h('div', null, h('h3', null, 'Alerts go to'), h('small', null, 'One message when it starts, one when it ends')), h('div', { class: 'chs' }, mail, test, waiting, h('small', { class: 'wrap' }, 'Home Assistant reads the alarms of this program by itself.'))));
 
   function row(kind) {
     const fill = h('i'), track = h('div', { class: 'trk' }, fill), note = h('small'), own = button('Automatic', async () => {
@@ -144,7 +144,7 @@ export function limits() {
         for (const [key, v] of [['aria-label', `${name}: ${word}`], ['aria-valuenow', Math.round(value)], ['aria-valuemin', LOW], ['aria-valuemax', HIGH], ['aria-valuetext', `${Math.round(value)} degrees`]]) dot.setAttribute(key, v);
       } };
     });
-    return { node: h('section', { class: 'pn lm' }, h('div', null, h('h2', null, state.snapshot.limits[kind].name), note, own), track), update(limit) {
+    return { node: h('section', { class: 'pn lm' }, h('div', null, h('h3', null, state.snapshot.limits[kind].name), note, own), track), update(limit) {
       const mine = changes().limits?.[kind] || {};
       now = { warn: mine.warn ?? limit.warn, full: mine.full ?? limit.full };
       top = Math.max(100, now.full, limit.reported || 0) > 100 ? HIGH : 100;
@@ -174,16 +174,16 @@ export function limits() {
 
 // --------------------------------------------------------------- settings
 
-export function settings() {
+function general() {
   let known = '';
-  const ui = () => state.config.ui, node = h('div', { class: 'pg sets' }), rpm = new Map();
+  const ui = () => state.config.ui, node = h('section', { class: 'part sets', id: 'general' }), rpm = new Map();
   const access = h('small'), program = h('div', { class: 'acp' });
   const lock = toggle('This device may change the fans', ' ', false, async (on) => {
     try { if (on) await link.unlock(); else await link.lock(); } catch (error) { explain(error); }
     await app.poll(); app.render();
   });
   lock.node.querySelector('small').replaceWith(access);
-  const panel = (title, ...children) => h('section', { class: 'pn' }, h('h2', { class: 'hd' }, title), children);
+  const panel = (title, ...children) => h('section', { class: 'pn' }, h('h3', { class: 'hd' }, title), children);
   const line = (text, control) => h('div', { class: 'hd n wr' }, text, control.node);
 
   function build() {
@@ -195,7 +195,9 @@ export function settings() {
       const choice = segment([[false, 'With speed signal'], [true, '2-wire']], cfg.two_wire, (two_wire) => patch({ fans: [{ index: f.index, two_wire }] }), `Speed signal of ${cfg.name}`);
       return h('div', { class: 'hd n wr' }, h('span', null, cfg.name, note), choice.node);
     });
-    node.replaceChildren(h('div', { class: 'col' },
+    const away = state.snapshot.fans.filter((f) => !f.connected).map((f) => f.index);
+    if (away.length) fans.push(toggle('Show outputs without a fan', away.length === 1 ? `Output ${away[0]} is free` : `Outputs ${list(away)} are free`, state.showAll, (on) => { state.showAll = on; }).node);
+    node.replaceChildren(h('div', { class: 'hx' }, h('h2', null, 'General')), h('div', { class: 'col' },
       panel('Appearance', line('Surface', segment([['light', 'White'], ['dark', 'Black'], ['system', 'Automatic']], ui().theme, (theme) => patch({ ui: { theme } }), 'Surface')),
         line('Dials and bars', segment([['value', 'By value'], ['accent', 'Accent colour']], ui().dials, (dials) => patch({ ui: { dials } }), 'Colour of dials and bars')), picker.node),
       panel('Access', lock.node, h('small', { class: 'wrap' }, 'A new key is made on the server only, never on this page.'))),
@@ -207,7 +209,7 @@ export function settings() {
   }
   return { node, update() {
     const { snapshot, config } = state, fans = snapshot.fans.filter((f) => f.connected), now = JSON.stringify([config.ui, config.control, config.history.days, fans.map((f) => f.index), config.fans.map((f) => [f.name, f.two_wire])]);
-    if (now !== known) { const id = document.activeElement?.closest?.('.pg') ? path(node, document.activeElement) : null; known = now; build(); if (id) at(node, id)?.focus({ preventScroll: true }); }
+    if (now !== known) { const id = document.activeElement?.closest?.('.sets') ? path(node, document.activeElement) : null; known = now; build(); if (id) at(node, id)?.focus({ preventScroll: true }); }
     for (const f of fans) if (rpm.has(f.index)) put(rpm.get(f.index), f.two_wire ? 'no speed wire' : isNumber(f.rpm) ? `${Math.round(f.rpm).toLocaleString('en-US')} rpm` : 'no speed signal');
     const { auth } = snapshot, end = auth.until ? new Date(auth.until * 1000) : null;
     lock.set(auth.unlocked);
@@ -221,3 +223,8 @@ export function settings() {
 /** Where an element is, so that the same one has the focus after the page was built again. */
 const path = (root, node) => { const out = []; for (let n = node; n && n !== root; n = n.parentElement) out.unshift([...n.parentElement.children].indexOf(n)); return out; };
 const at = (root, steps) => steps.reduce((n, i) => n?.children[i], root);
+
+export function settings() {
+  const parts = [limits(), general(), sensors()];
+  return { node: h('div', { class: 'pg all' }, parts.map((part) => part.node)), update() { for (const part of parts) part.update(); } };
+}
