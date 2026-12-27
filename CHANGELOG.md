@@ -71,7 +71,9 @@ takes over all settings of version 1, and `corsair-fanctl rollback
   one accent colour of your choice.
 - It fits on a phone and fills a large monitor. Everything can be reached with
   the keyboard. Curve points can be added and removed with buttons.
-- The history shows temperatures and fan power in two graphs on one time line.
+- The history shows temperatures and fan power in two graphs on one time line, with
+  twelve distinct colours for the lines.
+- **Save** and **Discard** appear only while a lasting change is waiting.
 - Manual speed on the page: turn the dial, for 30 minutes, 1 or 4 hours.
 - The old default accent colour becomes the new blue. A colour you chose stays.
 - The page no longer offers the device backend, the interval and the repetition of

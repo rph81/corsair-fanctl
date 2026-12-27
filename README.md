@@ -32,8 +32,8 @@ Developed with an HP Microsemi/Adaptec SmartHBA 2100-4i4e.
   their value by colour; the accent colour is your choice.
 - No Python packages, no agent inside your VMs, no cloud account.
 
-**Coming from version 1?** Read [Update](#update) first. Version 1 is kept on the
-branch `v1`.
+**Coming from version 1?** Read [Update](#update) first. Version 1 is
+[archived](#version-1).
 
 ## Requirements
 
@@ -135,6 +135,13 @@ before the update. What is different:
 - A fan without a speed signal must be marked, or it is reported as stopped.
 - The service has a new name: `corsair-fanctl-core`, with `corsair-fanctl-web`
   for the page. A port below 1024 is no longer possible.
+
+### Version 1
+
+Version 1 is no longer developed, and nothing of it is deleted. Its last state is the
+[release 1.7.1](https://github.com/rph81/corsair-fanctl/releases/tag/v1.7.1) and the
+branch [`v1`](https://github.com/rph81/corsair-fanctl/tree/v1). All earlier releases
+stay available too. This was its page: [picture](docs/version-1.png).
 
 ### Remove
 
