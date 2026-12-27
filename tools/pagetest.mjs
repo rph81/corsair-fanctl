@@ -251,6 +251,8 @@ async function works(browser, sim) {
 
   // Limits with the keyboard.
   await page.go('settings');
+  // Safari enlarges a moving calc() twice on an enlarged page; this browser does not, so the form of the value is checked.
+  check('the width of a bar is a plain percentage', await page.run("[...document.querySelectorAll('.trk i,.bar i')].every(i=>/^[\\d.]+%$/.test(i.style.width))"));
   await page.run("document.querySelector('[data-mark=\"drive warn\"]').focus()"); await page.key('ArrowLeft'); await page.key('ArrowLeft');
   check('a limit is not used before it is saved', (await sim.state()).limits.drive.warn, 60);
   await page.click('[data-do=save]'); await until(async () => (await sim.state()).limits.drive.warn === 58, 'the new limit');

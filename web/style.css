@@ -20,7 +20,10 @@ h1{font-size:27px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}h2{fo
 
 /* the temperatures */
 .vals{display:grid;grid-template-columns:var(--parts,1fr);gap:20px}.drv{padding:14px 18px 16px;min-width:0}.drv .hd{margin-bottom:10px}.dks{display:grid;grid-template-columns:repeat(var(--k,4),minmax(0,1fr));gap:12px}.drv .stl{margin-bottom:12px}
-.dk{text-align:left;border-radius:16px;box-shadow:var(--dn2);padding:10px 12px;display:grid;gap:5px;line-height:1.15;align-content:start;min-width:0}.dk b{font-size:19px}.dk .bar{height:12px}.dk small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dk>small:first-child{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.drv .dk{align-content:end}.slim .dks{gap:10px}.slim .dk{padding:10px 8px;border-radius:14px}.slim .dk small{font-size:12px;letter-spacing:-.01em}.slim .dk>small:first-child{-webkit-line-clamp:3}.dk .more{font-size:12.5px;white-space:pre-line;line-height:1.35}
+.dk{text-align:left;border-radius:16px;box-shadow:var(--dn2);padding:10px 12px;display:grid;gap:5px;line-height:1.15;align-content:start;min-width:0}.dk b{font-size:19px}.dk .bar{height:12px}.dk small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dk>small:first-child{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.drv .dk{align-content:end}
+/* What can be pressed stands out; what only shows a value lies in the surface. */
+button.dk{box-shadow:var(--up2);transition:box-shadow .15s}@media(hover:hover){button.dk:hover{box-shadow:var(--up2),inset 0 0 0 1.5px var(--acc)}}button.dk:active{box-shadow:var(--dn2)}
+.slim .dks{gap:10px}.slim .dks:has(button){gap:13px}.slim .dk{padding:10px 8px;border-radius:14px}.slim .dk small{font-size:12px;letter-spacing:-.01em}.slim .dk>small:first-child{-webkit-line-clamp:3}.dk .more{font-size:12.5px;white-space:pre-line;line-height:1.35}
 
 /* history */
 .hist{display:grid;grid-template-columns:1fr 1fr;gap:12px 20px}.hist .hx{grid-column:1/-1}.hist .hx>.sgm{width:min(480px,100%)}.hist .hx .sgm button{padding:0 5px}
@@ -40,7 +43,8 @@ h1{font-size:27px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}h2{fo
 .lim{display:grid;gap:18px}.lm{display:grid;grid-template-columns:200px 1fr;gap:20px;align-items:center;padding:16px 22px}.lm h3{font-size:17px}.lm small{display:block}.lm .low{margin-top:8px}.lm .chs .sgm{flex:none}
 .lgd{list-style:none;margin:0;display:grid;gap:14px 26px;padding:16px 22px;font-size:14px;line-height:1.4}.lgd li{display:grid;grid-template-columns:34px 1fr;gap:12px;align-items:start}.lgd b{display:block;font-size:15px}.lgd span{color:var(--st)}.lgd b{color:var(--tx)}
 .lgd i{margin-top:4px}.lgd .now{width:34px;height:10px;border-radius:5px;margin-top:8px;background:linear-gradient(90deg,#2bd90d,#ffe600,#ff8800,#ff1f1f)}.lgd .ring{width:26px;height:26px;border-radius:50%;border:5px solid #ff8800;box-shadow:var(--up2);justify-self:center}.lgd .full{border-color:#ff1f1f}
-.trk{position:relative;height:18px;margin:32px 14px 30px;border-radius:9px;box-shadow:var(--dn2)}.trk i{position:absolute;top:4px;bottom:4px;left:4px;border-radius:5px;transition:width .5s}
+.trk{position:relative;height:18px;margin:32px 14px 30px;border-radius:9px;box-shadow:var(--dn2)}/* The width is a plain percentage: Safari enlarges a moving calc() twice on an enlarged page. */
+.trk i{position:absolute;inset:0 auto 0 0;box-sizing:border-box;border:4px solid transparent;border-right:0;background-clip:padding-box;border-radius:9px 5px 5px 9px;transition:width .5s}
 .mk{position:absolute;top:50%;width:44px;height:44px;margin:-22px -13px;border-radius:50%;cursor:grab;touch-action:none;display:grid;align-items:center;justify-items:start}.mk:before{content:"";width:26px;height:26px;border-radius:50%;background:var(--n);box-shadow:var(--up2);border:5px solid var(--c)}.mk.warn{--c:#ff8800;margin-left:-31px;justify-items:end}.mk.full{--c:#ff1f1f;z-index:1}
 .trk em{position:absolute;font-style:normal;font-size:13.5px;font-weight:600;white-space:nowrap;transform:translateX(var(--x));top:27px;pointer-events:none}.trk em.ca{top:-31px}
 
@@ -53,7 +57,8 @@ h1{font-size:27px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}h2{fo
 .cmd{display:block;font:14px/1.4 ui-monospace,monospace;box-shadow:var(--dn2);border-radius:14px;padding:12px 16px;overflow-wrap:anywhere;user-select:all}
 input[type=number]{appearance:textfield;-moz-appearance:textfield}input::-webkit-inner-spin-button{display:none}
 
-@media(min-width:2300px){.hg .hd .chs{gap:7px}.hg .hd .chs .bt{padding:0 11px}}
+/* A second line of names takes its room from the graph, so that the page does not grow. */
+@media(min-width:2300px){.hg .hd .chs{gap:7px}.hg .hd .chs .bt{padding:0 11px}.hg{grid-template-rows:auto minmax(130px,1fr);min-height:calc(80px + clamp(190px,.44*var(--rest),420px))}.hg .hol{height:auto;min-height:0;position:relative}.hg .hol>*{position:absolute;inset:10px;width:auto;height:auto}}
 @media(max-width:1180px){.hist .help,#volts{display:none}}
 @media(max-width:1080px){.all{grid-template-columns:1fr}.sens .two{grid-template-columns:1fr}.hist{grid-template-columns:1fr}}
 @media(max-width:760px){

@@ -149,7 +149,7 @@ function limits() {
       now = { warn: mine.warn ?? limit.warn, full: mine.full ?? limit.full };
       top = Math.max(100, now.full, limit.reported || 0) > 100 ? HIGH : 100;
       put(note, `${isNumber(limit.reported) ? `Reported limit ${Math.round(limit.reported)}°` : 'No limit reported'} · now ${degrees(limit.now)}`);
-      fill.style.setProperty('width', isNumber(limit.now) ? `calc(${place(limit.now)} - 4px)` : '0'); fill.style.setProperty('background', valueColour(limit.now || 0, 'temp'));
+      fill.style.setProperty('width', isNumber(limit.now) ? place(limit.now) : '0'); fill.style.setProperty('background', valueColour(limit.now || 0, 'temp'));
       marks.forEach((m) => m.update(now[m.which], limit.name));
       own.hidden = !limit.custom && !Object.keys(mine).length;
     } };
