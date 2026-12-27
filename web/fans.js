@@ -207,8 +207,9 @@ function temperatures() {
   return { node, update() {
     disks.update(); others.update();
     const parts = [disks, others].filter((part) => !part.node.hidden).map((part) => `${Math.max(3, part.count)}fr`);
-    node.style.setProperty('--parts', state.room[0] >= 1700 ? parts.join(' ') : '1fr');
-    for (const part of [disks, others]) if (part.count) part.row.style.setProperty('--k', columns(part.count, part.row.clientWidth + 12, 116));
+    // Beside each other the tiles may be narrower, so that they stay in one row.
+    const wide = state.room[0] >= 1700; node.classList.toggle('slim', wide); node.style.setProperty('--parts', wide ? parts.join(' ') : '1fr');
+    for (const part of [disks, others]) if (part.count) part.row.style.setProperty('--k', columns(part.count, part.row.clientWidth + (wide ? 10 : 12), wide ? 88 : 116));
   } };
 }
 

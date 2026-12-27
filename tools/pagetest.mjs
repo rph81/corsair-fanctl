@@ -132,6 +132,8 @@ async function looks(browser, sim) {
   // A large monitor: larger signs, everything side by side, and the mouse still meets what it points at.
   for (const [width, height] of [[2560, 1300], [3840, 2010]]) { await wide.size(width, height); await pause(400); await wide.fits(`large monitor, ${width} pixels`); }
   await wide.until("new Set([...document.querySelectorAll('.ed')].map(e=>Math.round(e.getBoundingClientRect().top))).size === 1", 'all fans side by side');
+  check('on a large monitor each kind of temperature takes one row', await wide.run("[...document.querySelectorAll('.dks')].map(r=>new Set([...r.children].map(e=>Math.round(e.getBoundingClientRect().top))).size)"), [1, 1]);
+  check('and the page needs no scrolling', await wide.run('document.documentElement.scrollHeight - innerHeight') <= 0);
   await wide.go('settings'); await wide.fits('settings, large monitor'); await wide.picture('large-settings'); await wide.go('fans'); await wide.picture('large-fans');
   const at = await wide.spot(`${ONE} .crs .pt[data-i="2"]`);
   await wide.drag(at, [at[0], at[1] - 40]);

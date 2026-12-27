@@ -20,7 +20,7 @@ h1{font-size:27px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}h2{fo
 
 /* the temperatures */
 .vals{display:grid;grid-template-columns:var(--parts,1fr);gap:20px}.drv{padding:14px 18px 16px;min-width:0}.drv .hd{margin-bottom:10px}.dks{display:grid;grid-template-columns:repeat(var(--k,4),minmax(0,1fr));gap:12px}.drv .stl{margin-bottom:12px}
-.dk{text-align:left;border-radius:16px;box-shadow:var(--dn2);padding:10px 12px;display:grid;gap:5px;line-height:1.15;align-content:start;min-width:0}.dk b{font-size:19px}.dk .bar{height:12px}.dk small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dk>small:first-child{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.drv .dk{align-content:end}.dk .more{font-size:12.5px;white-space:pre-line;line-height:1.35}
+.dk{text-align:left;border-radius:16px;box-shadow:var(--dn2);padding:10px 12px;display:grid;gap:5px;line-height:1.15;align-content:start;min-width:0}.dk b{font-size:19px}.dk .bar{height:12px}.dk small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dk>small:first-child{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.drv .dk{align-content:end}.slim .dks{gap:10px}.slim .dk{padding:10px 8px;border-radius:14px}.slim .dk small{font-size:12px;letter-spacing:-.01em}.slim .dk>small:first-child{-webkit-line-clamp:3}.dk .more{font-size:12.5px;white-space:pre-line;line-height:1.35}
 
 /* history */
 .hist{display:grid;grid-template-columns:1fr 1fr;gap:12px 20px}.hist .hx{grid-column:1/-1}.hist .hx>.sgm{width:min(480px,100%)}.hist .hx .sgm button{padding:0 5px}
@@ -53,6 +53,7 @@ h1{font-size:27px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}h2{fo
 .cmd{display:block;font:14px/1.4 ui-monospace,monospace;box-shadow:var(--dn2);border-radius:14px;padding:12px 16px;overflow-wrap:anywhere;user-select:all}
 input[type=number]{appearance:textfield;-moz-appearance:textfield}input::-webkit-inner-spin-button{display:none}
 
+@media(min-width:2300px){.hg .hd .chs{gap:7px}.hg .hd .chs .bt{padding:0 11px}}
 @media(max-width:1180px){.hist .help,#volts{display:none}}
 @media(max-width:1080px){.all{grid-template-columns:1fr}.sens .two{grid-template-columns:1fr}.hist{grid-template-columns:1fr}}
 @media(max-width:760px){
