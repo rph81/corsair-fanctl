@@ -4,7 +4,7 @@ Two transports are supported:
 
 hwmon
     The in-kernel ``corsair-cpro`` driver (Linux 5.9+) exposes the device at
-    ``/sys/class/hwmon/hwmonN`` with readable ``fan*_input`` / ``temp*_input``
+    ``/sys/class/hwmon/hwmonN`` under the name ``corsaircpro``, with readable ``fan*_input`` / ``temp*_input``
     and *writable* ``pwm[1-6]``.  This is the preferred path on Proxmox: no USB
     contention, no userspace HID library, and it keeps working across suspend.
 
@@ -19,14 +19,18 @@ access behind its own lock.
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import threading
+
+from .sensors import CPRO_NAMES
+
+LOG = logging.getLogger("fanctl.device")
 
 FAN_COUNT = 6
 PROBE_COUNT = 4
 
 HWMON_ROOT = "/sys/class/hwmon"
-HWMON_NAME = "corsair-cpro"
 
 
 class BackendError(RuntimeError):
@@ -58,7 +62,7 @@ class HwmonBackend:
         for candidate in sorted(glob.glob(os.path.join(HWMON_ROOT, "hwmon*"))):
             try:
                 with open(os.path.join(candidate, "name"), "r", encoding="utf-8") as handle:
-                    if handle.read().strip() == HWMON_NAME:
+                    if handle.read().strip() in CPRO_NAMES:
                         return candidate
             except OSError:
                 continue
@@ -93,7 +97,7 @@ class HwmonBackend:
         path = self._path or self.discover()
         if not path:
             raise BackendError(
-                "no corsair-cpro hwmon device found "
+                "no Commander Pro found in /sys/class/hwmon "
                 "(is the kernel module loaded and the Commander Pro plugged in?)"
             )
         self._path = path
@@ -123,8 +127,10 @@ class HwmonBackend:
                 fans[index] = "PWM"
             elif label and label.endswith("3pin"):
                 fans[index] = "DC"
-            elif has_pwm and label is None:
-                # Older kernels omit the label; assume the channel is usable.
+            elif has_pwm:
+                # The driver creates attributes only for channels on which it
+                # has found something, so a missing or unusual label does not
+                # mean that the channel is empty.
                 fans[index] = "unknown"
             else:
                 fans[index] = None
@@ -176,7 +182,7 @@ class HwmonBackend:
 
     def _still_present(self) -> bool:
         """Guard against the device re-enumerating under a different hwmonN."""
-        return self._read_text("name") == HWMON_NAME
+        return self._read_text("name") in CPRO_NAMES
 
     def read(self) -> dict:
         rpm: dict[int, int] = {}
@@ -200,6 +206,12 @@ class HwmonBackend:
                 if value is not None:
                     volts[rail] = value / 1000.0
         return {"rpm": rpm, "temps": temps, "volts": volts}
+
+    def current_duty(self, index: int) -> float | None:
+        """The duty the device is running at now, if it tells."""
+        with self._lock:
+            value = self._read_int(f"pwm{index}")
+        return round(value / 2.55, 1) if value is not None and 0 <= value <= 255 else None
 
     def set_duty(self, index: int, duty: float) -> None:
         if self._fans.get(index) is None:
@@ -233,6 +245,8 @@ class LiquidctlBackend:
             from liquidctl.driver import find_liquidctl_devices
         except ImportError as exc:  # pragma: no cover - depends on host
             raise BackendError("the liquidctl package is not installed") from exc
+        # It warns at every single reading that the kernel driver is there too.
+        logging.getLogger("liquidctl").setLevel(logging.ERROR)
 
         device = None
         for candidate in find_liquidctl_devices():
@@ -323,6 +337,9 @@ class LiquidctlBackend:
                 continue
         return {"rpm": rpm, "temps": temps, "volts": volts}
 
+    def current_duty(self, index: int) -> float | None:
+        return None                # the USB protocol library does not offer it
+
     def set_duty(self, index: int, duty: float) -> None:
         if self._fans.get(index) is None:
             return
@@ -344,21 +361,38 @@ def create(preference: str = "auto", forced: dict[int, str] | None = None):
 
     ``preference`` is one of ``auto``, ``hwmon`` or ``liquidctl``.  In ``auto``
     mode hwmon wins when present, because it avoids fighting the kernel driver
-    for the USB endpoint.
-    """
-    attempts: list = []
-    if preference in ("auto", "hwmon"):
-        attempts.append(HwmonBackend(forced=forced))
-    if preference in ("auto", "liquidctl"):
-        attempts.append(LiquidctlBackend(forced=forced))
+    for the USB endpoint.  A preference decides which one is tried first. It
+    never leaves the fans without control when only the other one works.
 
-    errors = []
-    for backend in attempts:
+    The kernel driver offers only the channels on which the device has found a
+    fan, and after a loss of power it often finds none where a 2-wire fan is.
+    In ``auto`` mode a channel with a forced fan type that is missing there is
+    therefore a reason to take liquidctl, which can set the type.
+    """
+    forced = forced or {}
+    order = {"liquidctl": (LiquidctlBackend, HwmonBackend)}.get(
+        preference, (HwmonBackend, LiquidctlBackend))
+
+    errors, partial = [], None
+    for backend_type in order:
+        backend = backend_type(forced=forced)
         try:
             backend.open()
-            return backend
-        except BackendError as exc:
+        except Exception as exc:  # BackendError, or anything a driver raises
             errors.append(f"{backend.name}: {exc}")
-        except Exception as exc:  # unexpected, but keep trying the next backend
-            errors.append(f"{backend.name}: {exc}")
-    raise BackendError("; ".join(errors) or f"unknown backend '{preference}'")
+            continue
+        lacking = sorted(set(forced) - {fan["index"] for fan in backend.describe()["fans"]
+                                        if fan["connected"]})
+        if lacking and preference == "auto" and backend_type is not order[-1]:
+            LOG.warning("%s does not offer fan %s, whose type is set by hand; trying %s",
+                        backend.name, ", ".join(map(str, lacking)), order[-1].name)
+            partial = backend
+            continue
+        if preference not in ("auto", backend.name):
+            LOG.warning("%s is not usable (%s); %s is used instead",
+                        preference, errors[0], backend.name)
+        return backend
+    if partial is not None:         # better all fans but one than none
+        LOG.warning("%s; %s is used without that fan", errors[-1], partial.name)
+        return partial
+    raise BackendError("; ".join(errors))

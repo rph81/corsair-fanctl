@@ -1,18 +1,18 @@
-"""Configuration loading, normalisation and atomic persistence.
+"""The settings: defaults, safe ranges, merging and the move from version 1.
 
-The config is a plain JSON document so that no third-party parser is needed on
-the Proxmox host.  Everything that arrives from the web UI goes through
+The settings are plain JSON documents so that no third-party parser is needed
+on the Proxmox host.  Everything that arrives from outside goes through
 `normalize()`, which fills in defaults and clamps values into safe ranges; the
-control loop can therefore trust the config without re-validating.
+control loop can therefore trust the settings without checking them again.
+
+How they are stored safely is the subject of `settings.py`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
-import os
 import re
-import tempfile
-import time
 from typing import Any
 
 FAN_COUNT = 6
@@ -21,9 +21,11 @@ MAX_CHART_SENSORS = 32
 MAX_SENSOR_NAMES = 128
 MAX_SENSOR_NAME = 40
 MAX_SENSOR_ID = 128
-DEFAULT_HISTORY_FILE = "/var/lib/corsair-fanctl/history.json"
 MIN_FAILSAFE_DUTY = 20      # the duty used when a sensor is lost or on exit
-MIN_EMERGENCY_DUTY = 50     # the duty used when a sensor is over the limit
+MAX_INTERVAL = 5.0          # the health check and the watchdog expect a turn at least this often
+STALL_SECONDS = (10, 30, 60)
+KINDS = ("drive", "processor", "nvme", "controller", "other")
+LIMIT_RANGE = (35.0, 120.0)
 
 DEFAULT_CURVE = [[30, 20], [40, 30], [50, 50], [60, 75], [70, 100]]
 
@@ -50,36 +52,42 @@ def _default_fan(index: int) -> dict:
         # channel, which is what a 2-wire fan (no tach wire) needs: with nothing
         # to sense, the Commander Pro often reports the channel as empty.
         "force_mode": None,
+        # A fan with two wires has no speed signal. It never raises the alarm
+        # for a stopped fan; the temperatures it follows are watched instead.
+        "two_wire": False,
     }
 
 
 def default_config() -> dict:
     return {
-        "version": 1,
-        "http": {"bind": "0.0.0.0", "port": 8899, "auth_token": None},
+        "version": 2,
         "control": {
             "backend": "auto",              # auto | hwmon | liquidctl
             "interval": 2.0,
             "failsafe_duty": 80,
-            "emergency_temp": 85.0,
-            "emergency_duty": 100,
-            "apply_failsafe_on_exit": True,
+            "stall_seconds": 30,            # how long a fan may stand still
             "reassert_seconds": 30.0,
         },
+        # Per kind of device: from `warn` an alarm, from `full` every fan that
+        # follows the sensor runs at 100 %. None = derived from the limit that
+        # the device itself reports, see limits.py.
+        "limits": {kind: {"warn": None, "full": None} for kind in KINDS},
+        # Sensors without any meaning for cooling, for example an input of the
+        # mainboard to which nothing is connected. NOT for a sensor that a fan
+        # follows: such an entry has no effect.
+        "limits_ignore": [],
+        "alarms": {"email": True},
         "history": {
-            "seconds": 25200,           # 7 hours, so the 6-hour chart range is useful
+            "days": 7,                  # full detail for 24 hours, then one point per minute
             "persist": True,
-            # `file` is NOT settable through the HTTP API -- see
-            # Controller.update_config. The daemon writes it as root.
-            "file": DEFAULT_HISTORY_FILE,
-            # Seconds between writes to disk. The whole file is rewritten each
-            # time (a few MB at 7 h), and a graceful stop always saves anyway,
-            # so a slow cadence only costs chart minutes on a hard crash.
-            "save_interval": 300.0,
+            # Seconds between additions to the files. A graceful stop saves the
+            # rest, so a slow pace only costs minutes of the chart in a crash.
+            "save_interval": 60.0,
         },
         "ui": {
             "theme": "dark",        # dark | light | system
-            "accent": "#4aa3ff",
+            "accent": "#0a84ff",
+            "dials": "value",       # value | accent: what colours dials and bars
             "favorites": [],        # saved accent colours, newest first, max 10
             "chart_sensors": [],    # extra sensors to plot beyond those a fan uses
         },
@@ -89,13 +97,12 @@ def default_config() -> dict:
         "storage": {
             "enabled": True,
             "provider": "arcconf",
-            # `command` is NOT settable through the HTTP API -- see
-            # Controller.update_config. It names a binary run as root.
+            # `command` can only be changed in the file: it names a program
+            # that is run as root. See Controller.update_config.
             "command": "arcconf",
             "controller": 1,
             "interval": 30.0,
             "timeout": 20.0,
-            "stale_after": 120.0,
         },
         "fans": [_default_fan(i) for i in range(1, FAN_COUNT + 1)],
     }
@@ -108,7 +115,7 @@ def default_config() -> dict:
 def _num(value: Any, lo: float, hi: float, fallback: float) -> float:
     try:
         n = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return fallback
     if n != n:  # NaN
         return fallback
@@ -145,7 +152,7 @@ def _normalize_curve(raw: Any) -> list[list[float]]:
                 continue
             try:
                 points.append([round(float(temp), 1), float(_int(duty, 0, 100, 0))])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
 
     points = [p for p in points if -50.0 <= p[0] <= 150.0]
@@ -200,7 +207,21 @@ def _normalize_fan(raw: Any, index: int) -> dict:
 
     force_mode = raw.get("force_mode", fan["force_mode"])
     fan["force_mode"] = force_mode if force_mode in ("dc", "pwm") else None
+    fan["two_wire"] = raw.get("two_wire", fan["two_wire"]) is True
     return fan
+
+
+def _normalize_limit(raw: Any) -> dict:
+    """{"warn", "full"}, each a temperature or None for the automatic value."""
+    result: dict = {"warn": None, "full": None}
+    if isinstance(raw, dict):
+        for key in result:
+            if isinstance(raw.get(key), (int, float)) and not isinstance(raw.get(key), bool):
+                value = _num(raw[key], *LIMIT_RANGE, float("nan"))
+                result[key] = round(value, 1) if value == value else None
+    if None not in (result["warn"], result["full"]):
+        result["warn"] = min(result["warn"], result["full"] - 1.0)
+    return result
 
 
 def normalize(raw: Any) -> dict:
@@ -209,43 +230,40 @@ def normalize(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return cfg
 
-    http_raw = raw.get("http") if isinstance(raw.get("http"), dict) else {}
-    bind = http_raw.get("bind", cfg["http"]["bind"])
-    cfg["http"]["bind"] = str(bind) if isinstance(bind, str) and bind else cfg["http"]["bind"]
-    cfg["http"]["port"] = _int(http_raw.get("port"), 1, 65535, cfg["http"]["port"])
-    token = http_raw.get("auth_token")
-    cfg["http"]["auth_token"] = str(token) if isinstance(token, str) and token.strip() else None
-
     ctl_raw = raw.get("control") if isinstance(raw.get("control"), dict) else {}
     ctl = cfg["control"]
     ctl["backend"] = _one_of(ctl_raw.get("backend"), ("auto", "hwmon", "liquidctl"), ctl["backend"])
-    ctl["interval"] = round(_num(ctl_raw.get("interval"), 0.5, 60.0, ctl["interval"]), 2)
-    # Failsafe and emergency are the duties used precisely when something has
-    # gone wrong, so neither may be low enough to leave hardware uncooled, and
-    # emergency can never be gentler than failsafe.
+    ctl["interval"] = round(_num(ctl_raw.get("interval"), 0.5, MAX_INTERVAL, ctl["interval"]), 2)
+    # The failsafe duty is used precisely when something has gone wrong, so it
+    # may not be low enough to leave hardware without cooling.
     ctl["failsafe_duty"] = _int(ctl_raw.get("failsafe_duty"),
                                 MIN_FAILSAFE_DUTY, 100, ctl["failsafe_duty"])
-    ctl["emergency_temp"] = round(_num(ctl_raw.get("emergency_temp"), 30.0, 120.0, ctl["emergency_temp"]), 1)
-    ctl["emergency_duty"] = _int(ctl_raw.get("emergency_duty"),
-                                 MIN_EMERGENCY_DUTY, 100, ctl["emergency_duty"])
-    ctl["emergency_duty"] = max(ctl["emergency_duty"], ctl["failsafe_duty"])
-    ctl["apply_failsafe_on_exit"] = bool(ctl_raw.get("apply_failsafe_on_exit", ctl["apply_failsafe_on_exit"]))
+    stall = _int(ctl_raw.get("stall_seconds"), 0, 3600, ctl["stall_seconds"])
+    ctl["stall_seconds"] = stall if stall in STALL_SECONDS else 30
     ctl["reassert_seconds"] = round(_num(ctl_raw.get("reassert_seconds"), 0.0, 3600.0, ctl["reassert_seconds"]), 1)
 
     hist_raw = raw.get("history") if isinstance(raw.get("history"), dict) else {}
     hist = cfg["history"]
-    hist["seconds"] = _int(hist_raw.get("seconds"), 60, 86400, hist["seconds"])
+    hist["days"] = _int(hist_raw.get("days"), 1, 7, hist["days"])
     hist["persist"] = bool(hist_raw.get("persist", hist["persist"]))
-    history_file = hist_raw.get("file")
-    if isinstance(history_file, str) and history_file.strip():
-        hist["file"] = history_file.strip()
     hist["save_interval"] = round(_num(hist_raw.get("save_interval"), 10.0, 3600.0,
                                        hist["save_interval"]), 1)
+
+    limits_raw = raw.get("limits") if isinstance(raw.get("limits"), dict) else {}
+    for kind in KINDS:
+        cfg["limits"][kind] = _normalize_limit(limits_raw.get(kind))
+    ignore = raw.get("limits_ignore")
+    if isinstance(ignore, list):
+        cfg["limits_ignore"] = [item[:MAX_SENSOR_ID] for item in ignore
+                                if isinstance(item, str) and item][:32]
+    alarms_raw = raw.get("alarms") if isinstance(raw.get("alarms"), dict) else {}
+    cfg["alarms"]["email"] = bool(alarms_raw.get("email", cfg["alarms"]["email"]))
 
     ui_raw = raw.get("ui") if isinstance(raw.get("ui"), dict) else {}
     cfg["ui"]["theme"] = _one_of(ui_raw.get("theme"), ("dark", "light", "system"),
                                  cfg["ui"]["theme"])
     cfg["ui"]["accent"] = _hex_colour(ui_raw.get("accent"), cfg["ui"]["accent"])
+    cfg["ui"]["dials"] = _one_of(ui_raw.get("dials"), ("value", "accent"), cfg["ui"]["dials"])
 
     favorites: list[str] = []
     raw_favorites = ui_raw.get("favorites")
@@ -285,14 +303,10 @@ def normalize(raw: Any) -> dict:
     if isinstance(command, str) and command.strip():
         store["command"] = command.strip()
     store["controller"] = _int(store_raw.get("controller"), 1, 16, store["controller"])
-    store["interval"] = round(_num(store_raw.get("interval"), 5.0, 3600.0, store["interval"]), 1)
+    # Readings count as missing after three intervals, so a slow schedule would
+    # let the fans follow old temperatures for too long.
+    store["interval"] = round(_num(store_raw.get("interval"), 5.0, 300.0, store["interval"]), 1)
     store["timeout"] = round(_num(store_raw.get("timeout"), 2.0, 120.0, store["timeout"]), 1)
-    store["stale_after"] = round(
-        _num(store_raw.get("stale_after"), 10.0, 7200.0, store["stale_after"]), 1)
-    # A stale window shorter than the poll interval would flap the sensors in
-    # and out on every cycle.
-    store["stale_after"] = max(store["stale_after"], store["interval"] * 2 + 30.0)
-
     fans_raw = raw.get("fans") if isinstance(raw.get("fans"), list) else []
     cfg["fans"] = [
         _normalize_fan(fans_raw[i] if i < len(fans_raw) else None, i + 1)
@@ -364,47 +378,37 @@ def merge(current: dict, patch: Any) -> dict:
 
 
 # --------------------------------------------------------------------------
-# persistence
+# revision and version 1
 # --------------------------------------------------------------------------
 
-def load(path: str) -> dict:
-    """Load and normalise the config, falling back to defaults when missing."""
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return normalize(json.load(handle))
-    except FileNotFoundError:
-        return default_config()
-    except (json.JSONDecodeError, OSError) as exc:
-        raise RuntimeError(f"cannot read config {path}: {exc}") from exc
+def revision(cfg: dict) -> str:
+    """Identifies this exact content.
 
-
-def quarantine(path: str) -> str:
-    """Move an unreadable config aside so the daemon can start with defaults.
-
-    The original is kept next to the config as `config.json.corrupt-<time>`
-    rather than overwritten, so a hand edit that went wrong can be recovered.
+    Derived from the content instead of counted, so it is right after a
+    restart, after a return to the backup copy and after an edit by hand.
     """
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    backup = f"{path}.corrupt-{stamp}"
-    os.replace(path, backup)
-    return backup
+    text = json.dumps(cfg, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def save(path: str, cfg: dict) -> None:
-    """Write the config atomically so a crash can never truncate it."""
-    directory = os.path.dirname(os.path.abspath(path)) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".config-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(cfg, handle, indent=2, sort_keys=False)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+def from_version_1(raw: dict) -> dict:
+    """The settings of version 1 in the form of version 2.
+
+    Curves, names, sensors, modes and the appearance are taken over unchanged.
+    The single emergency temperature becomes a limit per kind of device. Its
+    old default is replaced by the new defaults; a value that somebody had set
+    lower on purpose is kept wherever it protects more than the new default.
+    The old default accent colour becomes the new one; a chosen one stays.
+    """
+    cfg = normalize(raw)
+    if cfg["ui"]["accent"] == "#4aa3ff":        # its default, so nobody had chosen it
+        cfg["ui"]["accent"] = default_config()["ui"]["accent"]
+    control = raw.get("control") if isinstance(raw.get("control"), dict) else {}
+    chosen = _num(control.get("emergency_temp"), 30.0, 120.0, 85.0)
+    if chosen < 85.0:
+        defaults = {"drive": 66.0, "processor": 88.0, "nvme": 77.0,
+                    "controller": 85.0, "other": 85.0}
+        for kind, default in defaults.items():
+            if chosen < default:
+                cfg["limits"][kind] = _normalize_limit({"warn": chosen - 6, "full": chosen})
+    return cfg

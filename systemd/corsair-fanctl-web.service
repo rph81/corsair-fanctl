@@ -1,0 +1,53 @@
+[Unit]
+Description=Web page of the fan control
+Documentation=https://github.com/rph81/corsair-fanctl
+# Not "Requires": without the core, the page says that it is away.
+Wants=corsair-fanctl-core.service
+After=corsair-fanctl-core.service
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/
+ExecStart=__PYTHON__ -I /opt/corsair-fanctl/current/bin/run web
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# An account without any rights. It can ask the core, and nothing else.
+User=fanctl-web
+Group=fanctl-web
+# The remembered devices.
+StateDirectory=corsair-fanctl-web
+StateDirectoryMode=0700
+UMask=0077
+
+# --- What it may do -------------------------------------------------------
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# A page for a home network. It must not be able to exhaust the server.
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

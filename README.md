@@ -7,250 +7,375 @@
 *Package and service name: `corsair-fanctl`*
 
 Fan control for the **Corsair Commander Pro**, with temperature curves and a web
-UI, built to run on a Proxmox VE host. It does what iCUE does for fans — and
-only fans. There is no lighting support and none is planned.
+page, built to run on a Proxmox VE host. It does what iCUE does for fans, and
+only for fans. There is no lighting support and none is planned.
 
-Crucially, it can drive fans from **drive temperatures behind an Adaptec /
-Microsemi SmartHBA or SmartRAID controller** (read via `arcconf`) — disks on a
-SAS HBA are invisible to Linux hwmon, so no other fan tool can see them. Point
-your drive-cage fan at the hottest disk in the cage and it will actually track
-it. Developed against an **HP Microsemi/Adaptec SmartHBA 2100-4i4e**.
+It can drive fans from **drive temperatures behind an Adaptec / Microsemi
+SmartHBA or SmartRAID controller** (read with `arcconf`). Linux does not see
+these drives as temperature sensors, so other fan tools cannot follow them.
+Developed with an HP Microsemi/Adaptec SmartHBA 2100-4i4e.
 
-![six fan channels, each with a live readout, a mode selector, a draggable curve and a sensor list](docs/screenshot.png)
+![the main page: every fan with its dial and curve, below them the drives, the other temperatures and the history](docs/screenshot.png)
 
-- Six fan channels, each independently in **curve**, **fixed** or **off** mode.
-- Curves can follow **any** temperature the host can see: the Commander Pro's
-  four probes, CPU package temperature, NVMe drives, HDDs — anything that shows
-  up under `/sys/class/hwmon`.
-- **SAS/SATA drives behind an Adaptec/Microsemi HBA too**, read via `arcconf`,
-  shown in a live Storage panel and usable as fan curve sources.
-- A channel can watch several sensors at once and follow the hottest of them.
-- Hysteresis, asymmetric ramp rates and a spin-up kick, so fans settle instead
-  of hunting.
-- Handles 4-pin PWM and 3-pin DC fans automatically, and 2-wire DC fans with a
-  one-click override.
-- Failsafe and over-temperature behaviour that is on by default.
-- Dark and light themes, a pickable accent colour and saved favourites.
-- No agent inside your VMs, no cloud account, no Windows.
+- Six channels, each following a **curve**, at a **fixed** speed or **off**.
+- A curve can follow any temperature of the host: the probes of the Commander
+  Pro, processor, NVMe drives, drives behind the controller, the controller
+  itself, and everything else below `/sys/class/hwmon`. Several at once, too.
+- Hysteresis, separate ramps up and down and a start-up push, so that fans
+  settle instead of hunting.
+- **Built to fail safely**: a missing sensor never slows a fan down, a stopped
+  fan is noticed and the others help out, every kind of device has its own
+  temperature limit, and a hang restarts the program.
+- Alarms on the page, in the journal, by e-mail and for Home Assistant.
+- Everybody at home can look; changing something needs a key.
+- One page for the computer and the phone, in black or white. Dials and bars show
+  their value by colour; the accent colour is your choice.
+- No Python packages, no agent inside your VMs, no cloud account.
+
+**Coming from version 1?** Read [Update](#update) first. Version 1 is
+[archived](#version-1).
 
 ## Requirements
 
-- A Proxmox VE 8 or 9 host (or any Debian/Ubuntu box) — PVE 9 ships Debian 13
-  and kernel 6.14, PVE 8 ships Debian 12 and kernel 6.8. Both include the
-  `corsair-cpro` driver this uses.
-- Python 3.11+. **No pip packages are required.** The daemon is pure standard
-  library; `liquidctl` is optional and only used as a fallback.
-- The Commander Pro plugged into the host over USB.
+- Proxmox VE 8 or 9, or another Debian 12/13 with systemd. The kernel driver
+  `corsair-cpro` is part of both.
+- Python 3.11 or newer, from the distribution. Nothing else.
+- The Commander Pro connected by USB.
 
 ## Install
 
-On the Proxmox host, as root. With git:
+On the host itself, as root:
 
 ```bash
-git clone https://github.com/rph81/corsair-fanctl && cd corsair-fanctl && ./install.sh
+git clone https://github.com/rph81/corsair-fanctl && cd corsair-fanctl
+./install.sh
+corsair-fanctl key --new
 ```
 
-Or download the release tarball, if git is not installed:
+The last command creates the **key for changes** and shows it once. Keep it in
+your password manager. Then open `http://<address of the host>:8899/`. Changes are
+made on the encrypted page, `https://<address of the host>:8900/`, see
+[below](#the-key-and-the-network).
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--port 9000` | another port for the page, from 1024 |
+| `--two-wire 5` or `5,6` | these fans have no speed signal |
+| `--with-liquidctl` | add the way without the kernel driver, see [below](#the-two-ways-to-the-device) |
+| `--rollback` | return to the version before |
+| `--version-1` | return to version 1, also after several updates |
+
+Instead of `git clone` you can use the archive of a
+[release](https://github.com/rph81/corsair-fanctl/releases). Its checksum is
+published beside it: `sha256sum -c corsair-fanctl-<version>.tar.gz.sha256`.
+
+### First steps
+
+**At first every fan runs at 80 %**, because none has a temperature to follow
+yet. For each fan that you use:
+
+1. Press **Find this fan** on its card to see which one it is. It runs at full speed for five seconds. The page asks for the key once.
+2. Give it a name under **More settings**, and choose what it follows with
+   **+ Sensor**.
+3. Shape the curve and press **Save**, which appears after a change.
+
+Then mark every 2-wire fan under **Settings**, and press **Send a test**
+there to see whether e-mail arrives.
+
+### The page
+
+| | |
+|---|---|
+| **Main page** | everything at a glance. Each fan has a card: drag the points of its curve, or select one and use the arrow keys. **Manual** lets you turn the dial for 30 minutes, 1 or 4 hours; then the curve is used again. Below are the drives (press one for model, serial number, slot, limit, hours and state), the other temperatures, and the history from 15 minutes to 7 days. Point at a graph to read all values, drag across it to enlarge a part, press a name to hide its line. |
+| **Settings** | limits and alerts, black or white, colours, access, 2-wire fans, the safe speed, outputs without a fan, and a name for each sensor |
+
+On a large monitor everything is enlarged and fits side by side. On a phone the
+cards are one below the other.
+
+## Update
 
 ```bash
-curl -fsSL -o corsair-fanctl.tar.gz \
-  https://github.com/rph81/corsair-fanctl/releases/latest/download/corsair-fanctl-1.7.0.tar.gz
-tar -xzf corsair-fanctl.tar.gz && cd corsair-fanctl-1.7.0 && ./install.sh
+cd corsair-fanctl && git pull && ./install.sh
 ```
 
-To verify the download first (the checksum is published alongside it):
+Settings, port and key are kept. The new version is put beside the present one
+and checked while the present one still controls the fans. Then the services
+change over. If the new version does not control the fans within a minute, or no
+longer reaches a fan controller that the present one does reach, **the installer
+returns to the present version by itself** and says why. During the change, which
+takes a few seconds, the fans run at the failsafe speed or above.
+
+To go back later:
 
 ```bash
-curl -fsSL -O https://github.com/rph81/corsair-fanctl/releases/latest/download/corsair-fanctl-1.7.0.tar.gz.sha256
-sha256sum -c corsair-fanctl-1.7.0.tar.gz.sha256
+corsair-fanctl rollback
 ```
 
-Then open `http://<host-ip>:8899/`.
+The version in use and the one before are kept in `/opt/corsair-fanctl/releases`.
+Version 1 is kept as well, however many updates follow:
+`corsair-fanctl rollback --version-1` returns to it.
 
-The installer copies the program to `/opt/corsair-fanctl`, writes a default
-config to `/etc/corsair-fanctl/config.json`, and enables the
-`corsair-fanctl` systemd service.
+### From version 1
 
-To also set up the USB HID fallback (only needed if your kernel has no
-`corsair-cpro` module):
+The same `./install.sh`. Curves, names, sensors and colours are taken over.
+`config.json` and the program of version 1 are not touched, so that
+`corsair-fanctl rollback` also returns to version 1, with the settings from
+before the update. What is different:
+
+- **Changes need a key.** If version 1 had a token, it is the key now. Otherwise
+  create one with `corsair-fanctl key --new`. Reading stays open.
+- Scripts that change something must send the key, see [HTTP API](#http-api).
+- The page answers only under the address of the host and its own name. For
+  another name, for example of a reverse proxy, use
+  `corsair-fanctl web --allow-name fans.example.org`.
+- One emergency temperature for everything is replaced by a limit for each kind
+  of device.
+- A fan without a speed signal must be marked, or it is reported as stopped.
+- The service has a new name: `corsair-fanctl-core`, with `corsair-fanctl-web`
+  for the page. A port below 1024 is no longer possible.
+
+### Version 1
+
+Version 1 is no longer developed, and nothing of it is deleted. Its last state is the
+[release 1.7.1](https://github.com/rph81/corsair-fanctl/releases/tag/v1.7.1) and the
+branch [`v1`](https://github.com/rph81/corsair-fanctl/tree/v1). All earlier releases
+stay available too. This was its page: [picture](docs/version-1.png).
+
+### Remove
+
+`./uninstall.sh` removes the program and its history, `./uninstall.sh --purge` the
+settings as well.
+
+## How the fans are controlled
+
+Every two seconds, for each fan:
+
+1. Combine the chosen sensors: the **hottest**, the average or the coolest.
+2. **Hysteresis**: ignore changes smaller than this (1.5 °C).
+3. Read the duty from the curve. It is flat before the first and after the last
+   point.
+4. Stay between **min** and **max duty**. With **stop below**, stop the fan when it
+   is cool enough.
+5. **Ramp**: by default 25 % per second up and 3 % down.
+6. A fan that starts gets the **spin-up duty** first.
+
+### When something is wrong
+
+These rules are above every curve, every fixed speed, every manual speed and the
+fan test.
+
+| What happens | What the program does |
+|---|---|
+| A sensor reaches the **message** limit of its kind | Alarm. The fan test is refused. |
+| A sensor reaches the **full speed** limit | The fans that follow it run at 100 %. If none follows it, all do. It ends 3 °C below the limit. |
+| A sensor that a fan follows is missing | The fan does not get slower. After 30 seconds it runs at the failsafe duty (80 %) or faster. Alarm. |
+| A fan does not turn although it should | Alarm after 30 seconds. This fan gets 100 % to start it again, all others at least 80 %. |
+| Drive temperatures are too old | They count as missing. |
+| The fan controller does not answer | Alarm, a new attempt every five seconds. The controller holds the last speeds. |
+| The control loop hangs or the program ends | systemd starts it again. In between the fans run at their last speed or the failsafe duty, whichever is higher. |
+| The settings file is damaged or the disk is full | The last good copy is used, else safe values. The damaged file is kept. Alarm. |
+| The page or the network fails | The fans do not notice. The page is a separate process. |
+
+The limits, unless you change them under **Settings**:
+
+| Kind | Message | Full speed |
+|---|---|---|
+| Drives | 14 °C below the limit that the drive reports | 8 °C below it |
+| Processor | 15 °C below | 12 °C below |
+| NVMe drives | 15 °C below | 8 °C below |
+| Controller card, others | 75 °C | 85 °C |
+
+A limit cannot be set above what the device itself reports. The page shows a warning
+at once. The journal and the e-mail get it when it lasts a minute, because a
+processor is hot for a moment many times a day. Serious faults are told at once.
+
+These channels are driven by the Commander Pro and not by your mainboard. While
+the program does not run, nothing adjusts them. That is why it leaves the fans at
+a safe speed whenever it ends.
+
+### Manual speed
+
+A speed set by hand always has an end, at most four hours later. It does not
+survive a restart, and it gives way as soon as something gets too hot.
+
+## Alarms
+
+There is one message when something starts and one when it is over, and none in
+the first three minutes after a start.
+
+- **Page**: a line at the top, for as long as it lasts.
+- **Journal**: with the right severity, so
+  `journalctl -u corsair-fanctl-core -p warning` finds them.
+- **E-mail**: to the local `root`, with the `sendmail` of the host. Proxmox VE
+  forwards such messages to the address of the user `root@pam`. What cannot be
+  sent waits and is tried again. **Settings** has a switch and a test.
+- **Home Assistant**: see below.
+
+### Home Assistant
+
+`GET /api/state` needs no key. All fields of version 1 have kept their names and
+meanings. New are, among others, `alarms`, `limits` and, for each fan,
+`connected`, `stopped`, `two_wire`, `missing` and `until`.
+
+```yaml
+rest:
+  - resource: http://192.0.2.10:8899/api/state
+    scan_interval: 30
+    binary_sensor:
+      - name: "Fan control problem"
+        device_class: problem
+        value_template: "{{ value_json.alarms | count > 0 or not value_json.connected }}"
+    sensor:
+      - name: "Fan control message"
+        value_template: >-
+          {{ (value_json.alarms | map(attribute='text') | join(' '))[:250] or 'none' }}
+      - name: "Front fan"
+        unit_of_measurement: "rpm"
+        value_template: "{{ value_json.fans[0].rpm }}"
+      - name: "Front fan duty"
+        unit_of_measurement: "%"
+        value_template: "{{ value_json.fans[0].duty }}"
+      - name: "Hottest drive"
+        device_class: temperature
+        unit_of_measurement: "°C"
+        value_template: "{{ value_json.temps['arcconf:1:max'] }}"
+```
+
+An alarm looks like this. The `id` stays the same for as long as it lasts, `level`
+is `warn` or `bad`:
+
+```json
+{"id": "fan:2:stopped", "level": "bad", "fan": 2, "since": 1798300000.0,
+ "text": "Processor (fan 2) has stopped. The other fans run faster."}
+```
+
+For a monitor, `/healthz` answers 200 only while the control loop has completed a
+turn within the last ten seconds, and otherwise 503 with the reason.
+
+## The key and the network
 
 ```bash
+corsair-fanctl key --new                      # a new key; the old one ends
+corsair-fanctl web                            # address, ports, names, certificate
+corsair-fanctl web --port 9000                # for viewing
+corsair-fanctl web --tls-port 9001            # encrypted, for changes
+corsair-fanctl web --bind 192.0.2.10          # listen on this address only
+corsair-fanctl web --allow-name fans.example.org
+corsair-fanctl web --frame-ancestor http://192.0.2.20:8123   # who may embed it
+```
+
+These settings can be changed only on the server and not through the page. Only a
+hash of the key is stored. A new key ends all remembered devices as well.
+
+There are two addresses:
+
+| Address | What it is for |
+|---|---|
+| `http://<host>:8899/` | viewing, also for Home Assistant and other programs. A key is not accepted here. |
+| `https://<host>:8900/` | viewing and changing. What you enter is encrypted. |
+
+*Locked* on the first page leads to the second one. The server makes its
+certificate itself and renews it before it ends. No public authority can vouch for
+a server at home, so each browser warns once. To be sure that it is your server,
+compare the SHA-256 fingerprint in the browser with the one that
+`corsair-fanctl web` shows, then go on. On the server itself, the key is accepted at
+both addresses, for example through an SSH tunnel to `127.0.0.1`.
+
+A reverse proxy on another computer must use the encrypted address, or its visitors
+can only view. The page is meant for a home network and must not be reachable from
+the internet. For access from outside, use a VPN.
+
+## How it is built
+
+| Service | Account | Task |
+|---|---|---|
+| `corsair-fanctl-core` | root, without network | sensors, fans, alarms, settings, history |
+| `corsair-fanctl-web` | `fanctl-web`, without rights | page and API |
+| `corsair-fanctl-alert` | root, only when needed | sends e-mail |
+
+The page talks to the core through a socket with a short, fixed list of requests.
+The core checks each of them itself. Every restriction is explained in the
+[unit files](systemd/).
+
+```bash
+systemctl status corsair-fanctl-core corsair-fanctl-web
+journalctl -u corsair-fanctl-core -u corsair-fanctl-web -f
+corsair-fanctl check            # can it run here? changes nothing
+corsair-fanctl sensors          # every sensor with its id and value
+```
+
+### The two ways to the device
+
+**The kernel driver** `corsair-cpro` is the normal one. The installer loads it. It
+offers only the channels on which the Commander Pro has found a fan.
+
+**liquidctl** talks to the USB device directly. It is needed only without the
+driver, or to force the type of a fan (see below). It is not part of the normal
+installation:
+
+```bash
+apt install python3-venv python3-crcmod python3-docopt python3-smbus
 ./install.sh --with-liquidctl
 ```
 
-To remove it: `./uninstall.sh` (add `--purge` to delete the config too).
+This loads exactly the files listed in `requirements-liquidctl.txt` from PyPI and
+compares their checksums.
 
-### Autostart and service management
+## Settings file
 
-The installer enables the service, so it comes back on every boot with no
-action from you. To confirm, and for the usual day-to-day commands:
-
-```bash
-systemctl is-enabled corsair-fanctl   # -> enabled
-systemctl status corsair-fanctl
-systemctl restart corsair-fanctl
-journalctl -u corsair-fanctl -f
-```
-
-The unit is deliberately **not** ordered after `network-online.target`. Fan
-control should not wait for networking: the control loop starts before the
-HTTP server, and if the port is busy or `http.bind` is pinned to an address
-that does not exist yet, the daemon keeps driving the fans and retries the bind
-every 5 s (using `IP_FREEBIND`, so a not-yet-configured address binds anyway).
-Gating on the network would leave the fans unmanaged — sitting at the 80%
-shutdown failsafe — for however long `network-online.target` takes.
-
-`StartLimitIntervalSec=0` disables systemd's start-rate limit, so a fan
-controller can never be parked in a failed state and stop managing the fans.
-
-At boot the Commander Pro may enumerate after the daemon starts; that is
-expected. The control loop retries the connection every 5 seconds and the UI
-shows `device not connected` until it succeeds.
-
-## First run
-
-**On a fresh install every fan runs at 80%.** That is deliberate: no fan has a
-temperature source assigned yet, so each one falls back to the failsafe duty.
-The UI shows `NO SENSOR SELECTED → FAILSAFE` on those channels.
-
-To fix it, for each fan you actually use:
-
-1. Rename it to something you will recognise ("Front intake", "Drive cage").
-2. Tick one or more **temperature sources**.
-3. Shape the curve by dragging its points.
-4. Press **Apply changes**.
-
-Use the **Identify** button to find out which physical fan is on which channel —
-it runs that channel at 100% for five seconds.
-
-To see the sensor ids from a shell:
-
-```bash
-python3 -m fanctl --config /etc/corsair-fanctl/config.json --list-sensors
-```
-
-## How control works
-
-Curves are evaluated **in software**, once per poll interval (2 s by default),
-and the resulting duty is written to the device. The Commander Pro's own
-firmware curves are not used. That is what allows a fan to follow a CPU or NVMe
-temperature the device itself cannot see.
-
-Each tick, per channel:
-
-1. Read every selected sensor and combine them (**hottest**, average or coolest).
-2. Apply **hysteresis**: the control temperature only moves once the reading has
-   shifted by at least this much. Stops a sensor flickering between 44 and 45
-   degrees from being audible. Default 1.5 °C.
-3. Look up the duty on the curve. Below the first point and above the last, the
-   curve is flat.
-4. Clamp to **min/max duty**; if **stop below** is set and the temperature is
-   under it, stop the fan completely (zero-RPM).
-5. Apply **ramp** limits — by default 25%/s up and 3%/s down, so the fan reacts
-   quickly to heat and backs off gently.
-6. If the fan is starting from a standstill, hold the **spin-up duty** for the
-   spin-up time first. DC fans will not reliably start at a low duty.
-
-### Safety behaviour
-
-| Situation | What happens |
-|---|---|
-| No sensor selected for a channel | Failsafe duty (default 80%) |
-| Selected sensors all disappear | Failsafe duty, channel flagged in the UI |
-| Any one of a channel's sensors reaches the emergency temperature (default 85 °C), regardless of the mix setting | That channel jumps straight to the emergency duty, ignoring hysteresis and ramp limits |
-| The service stops or the host shuts down | All channels set to the failsafe duty |
-| The device unplugs or re-enumerates | Reconnect is retried every 5 s; fans hold their last duty meanwhile |
-| The service crashes | The Commander Pro holds the last duty it was given |
-| The config file cannot be parsed | It is moved aside as `config.json.corrupt-<time>`, the daemon starts with defaults (every fan at the failsafe duty) and the UI shows a banner |
-| The web UI port cannot be bound | Fan control runs anyway; the bind is retried every 5 s |
-
-Emergency response is **per channel**, based on that channel's own sensors. If
-you want a CPU over-temperature to spin up every fan, add the CPU sensor to
-every fan.
-
-> The last row is worth internalising: these fan channels are driven by the
-> Commander Pro, not your motherboard. If this service is not running, nothing
-> is adjusting them — they simply stay wherever they were last told to be. That
-> is why stopping the service raises the fans to the failsafe duty rather than
-> lowering them.
-
-## The two backends
-
-**hwmon** (default, preferred). Uses the in-kernel `corsair-cpro` driver at
-`/sys/class/hwmon/hwmonN`: reads `fan*_input` and `temp*_input`, writes
-`pwm[1-6]`. No USB library, no contention with the kernel driver, and it
-survives suspend/resume cleanly.
-
-**liquidctl** (fallback). Raw USB HID through the `liquidctl` package. Used
-when the kernel module is unavailable. Note that `liquidctl` must run
-`initialize()` before any duty write is accepted — the daemon does this
-automatically on every connect, including after a reconnect.
-
-`auto` (the default) tries hwmon first, then liquidctl. You can pin a backend in
-the UI under **Settings → Device backend**.
-
-## Configuration file
-
-`/etc/corsair-fanctl/config.json` is the source of truth and is safe to edit by
-hand — the daemon picks up external changes on its next poll, and the web UI
-adopts them as long as you have no unsaved edits.
+The page is enough for daily use. `/etc/corsair-fanctl/core.json` holds
+everything, and some things only there. After a change by hand:
+`systemctl restart corsair-fanctl-core`.
 
 ```jsonc
 {
-  "http": {
-    "bind": "0.0.0.0",         // needs a service restart to take effect
-    "port": 8899,
-    "auth_token": null         // set a string to require a token
-  },
   "control": {
-    "backend": "auto",         // auto | hwmon | liquidctl
-    "interval": 2.0,           // seconds between control ticks
-    "failsafe_duty": 80,       // 20-100
-    "emergency_temp": 85.0,
-    "emergency_duty": 100,     // 50-100, and never below failsafe_duty
-    "apply_failsafe_on_exit": true,
-    "reassert_seconds": 30.0   // re-send duties periodically
+    "backend": "auto",           // auto | hwmon | liquidctl
+    "interval": 2.0,             // seconds between two turns, up to 5
+    "failsafe_duty": 80,
+    "stall_seconds": 30,         // 10 | 30 | 60: when a fan counts as stopped
+    "reassert_seconds": 30.0     // send the speeds again after this time
   },
-  "history": {
-    "seconds": 25200,          // 7 hours of chart history
-    "persist": true,           // save it to disk so it survives a restart
-    "file": "/var/lib/corsair-fanctl/history.json",  // file-only, see below
-    "save_interval": 300.0     // seconds between writes
+  "limits": {                    // null: from what the device reports
+    "drive": {"warn": null, "full": null}
+    // processor, nvme, controller, other likewise
   },
-  "storage": { "enabled": true, "controller": 1, "interval": 30.0 },
-  "ui": { "theme": "dark", "accent": "#4aa3ff", "favorites": [] },
-  "fans": [
-    {
-      "index": 1,
-      "name": "Front intake",
-      "enabled": true,
-      "mode": "curve",                     // curve | fixed | off
-      "fixed_duty": 50,
-      "sensors": ["cpro:temp1"],           // see --list-sensors
-      "mix": "max",                        // max | avg | min
-      "curve": [[30, 20], [40, 30], [50, 50], [60, 75], [70, 100]],
-      "min_duty": 20,
-      "max_duty": 100,
-      "hysteresis": 1.5,
-      "ramp_up": 25.0,                     // percent per second
-      "ramp_down": 3.0,
-      "stop_below": null,                  // °C, or null to never stop
-      "spin_up_duty": 60,
-      "spin_up_ms": 800,
-      "force_mode": null                   // null, "dc" or "pwm"
-    }
-  ]
+  "limits_ignore": [],           // sensors that report nonsense; not while a fan follows them
+  "alarms": {"email": true},
+  "history": {"days": 7, "persist": true, "save_interval": 60.0},
+  "storage": {
+    "enabled": true, "provider": "arcconf",
+    "command": "arcconf",        // only here, never through the page
+    "controller": 1, "interval": 30.0, "timeout": 20.0
+  },
+  "sensor_names": {"cpro:temp1": "Drive cage intake"},
+  "ui": {"theme": "dark",         // dark | light | system
+         "accent": "#0a84ff", "favorites": [],
+         "dials": "value",        // value | accent: the colour of dials and bars
+         "chart_sensors": []},
+  "fans": [{
+    "index": 1, "name": "Front intake", "enabled": true,
+    "mode": "curve",             // curve | fixed | off
+    "fixed_duty": 50,
+    "sensors": ["cpro:temp1"], "mix": "max",       // max | avg | min
+    "curve": [[30, 20], [40, 30], [50, 50], [60, 75], [70, 100]],
+    "min_duty": 20, "max_duty": 100, "hysteresis": 1.5,
+    "ramp_up": 25.0, "ramp_down": 3.0,             // percent per second
+    "stop_below": null, "spin_up_duty": 60, "spin_up_ms": 800,
+    "two_wire": false, "force_mode": null          // null | dc | pwm
+  }]
 }
 ```
 
-Everything written through the API or the UI is range-checked and clamped, so a
-bad value cannot put the daemon into a state where it stops controlling fans.
+Values out of range are corrected. The program writes the file in one step and
+keeps the last good version as `core.json.bak`. A damaged file is renamed to
+`core.json.damaged-<time>` and never overwritten.
 
-`PUT /api/config` **merges** onto the running config rather than replacing it
-wholesale, and fans are merged per channel. A request naming only one section
-changes exactly what it mentions — it will not silently reset the five fan
-curves it did not talk about. Lists inside a fan (`sensors`, `curve`) are still
-replaced outright, so they can be emptied or reshaped.
+The history is kept in `/var/lib/corsair-fanctl`: every value for 24 hours, then
+one point a minute up to seven days, with the highest temperature of that minute.
+New values are added to the end of small files, and the total size is limited.
 
 ### Sensor ids
 
@@ -259,7 +384,7 @@ replaced outright, so they can be emptied or reshaped.
 | `cpro:temp1` … `cpro:temp4` | The Commander Pro's own probes |
 | `hwmon:coretemp:temp1` | Intel CPU package |
 | `hwmon:k10temp:temp1` | AMD CPU |
-| `hwmon:nvme:temp1`, `hwmon:nvme#2:temp1` | NVMe drives, in probe order |
+| `hwmon:nvme:temp1`, `hwmon:nvme#2:temp1` | NVMe drives; the number stays with the drive, by its serial number |
 | `hwmon:drivetemp:temp1` | SATA drive (needs the `drivetemp` module) |
 | `arcconf:1:slot3` | Drive in slot 3 of Adaptec controller 1 |
 | `arcconf:1:max` | The hottest drive on that controller |
@@ -289,28 +414,33 @@ mode is set by hand. And it will *never* report RPM; a blank speed readout on
 such a channel is physically expected, not a fault.
 
 To force a channel, open its **Advanced** section and set **Fan type** to
-`DC - 3-pin or 2-wire`. The daemon reconnects and reprograms the channel.
+`DC - 3-pin or 2-wire`. The program reconnects and sets the channel.
 
-**Forcing a mode that auto-detection rejected needs the liquidctl backend.** The
+**A forced fan that auto-detection rejects is driven through liquidctl.** The
 `corsair-cpro` kernel driver only exposes `pwmN` for channels it believes are
-populated, and it has no interface for overriding the fan mode at all - so on
-the hwmon backend there is simply nothing to write to. The UI says so on the
-affected card rather than failing quietly. To fix it:
+populated, and it cannot override the fan mode. With `control.backend` set to
+`auto`, the program notices that such a channel is missing and uses liquidctl for
+all fans instead. This matters after a power cut: a 2-wire fan that was found
+before may then be missing. liquidctl has to be there for it, either as the
+package of the distribution (`apt install liquidctl`) or with:
 
 ```bash
 ./install.sh --with-liquidctl
 ```
 
-Then set **Settings -> Device backend** to `liquidctl` and the daemon will
-reconnect. If the kernel module is bound, liquidctl would otherwise *silently
-discard* the fan-mode request (it only logs a warning), so the daemon switches
-to direct USB access automatically whenever any channel is forced. Where the two
+Without it the other fans are still controlled, and an alarm names the one that
+is not. liquidctl uses direct USB access whenever a channel is forced, because it
+would otherwise *silently discard* the fan mode. Where the two
 fight over the device, blacklist the module:
 
 ```bash
 echo "blacklist corsair-cpro" > /etc/modprobe.d/corsair-cpro-blacklist.conf
-rmmod corsair_cpro && systemctl restart corsair-fanctl
+rmmod corsair_cpro && systemctl restart corsair-fanctl-core
 ```
+
+**Mark a 2-wire fan as such**, with the box in its **Advanced** section or with
+`./install.sh --two-wire 5`. A fan that turns without a signal looks exactly like
+one that has stopped, so an unmarked one raises an alarm.
 
 Because a 2-wire fan reports no RPM, give it a generous **min duty** and
 **spin-up**: DC fans typically need 30-40% to start, and you have no tachometer
@@ -321,21 +451,20 @@ confirmed by ear.
 
 Drives on a SAS HBA are invisible to Linux hwmon — the kernel sees SCSI devices,
 not thermal sensors — so the only way to get their temperature is to ask the
-controller. If `arcconf` is installed, the daemon runs
+controller. If `arcconf` is installed, the program runs
 
 ```
 arcconf getconfig <controller> PD
 ```
 
 on a slow schedule (30 s by default), scrapes out each drive's temperature, and
-publishes them as ordinary sensors. They appear in the **Storage** panel of the
-web UI and in every fan's temperature source list, so a drive-cage fan can
+publishes them as ordinary sensors. They appear on the pages
+**Fans** and **Sensors** and can be chosen for every fan, so a drive-cage fan can
 follow the drives it is actually cooling:
 
-```bash
-curl -X POST -H 'Content-Type: application/json' localhost:8899/api/fan/3 \
-  -d '{"name":"Drive cage","sensors":["arcconf:1:max"],
-       "curve":[[35,20],[40,35],[45,60],[50,85],[55,100]]}'
+```json
+{"name": "Drive cage", "sensors": ["arcconf:1:max"],
+ "curve": [[35,20], [40,35], [45,60], [50,85], [55,100]]}
 ```
 
 ### The controller's own temperature
@@ -360,195 +489,81 @@ Older firmware reports a single headline temperature instead, which becomes
 headline just repeats one of them.
 
 Point a fan at `arcconf:1:ctrl:max` and it tracks the card rather than the
-drives:
-
-```bash
-curl -X POST localhost:8899/api/fan/4 \
-  -d '{"name":"HBA","sensors":["arcconf:1:ctrl:max"],
-       "curve":[[40,20],[50,40],[60,70],[70,100]]}'
-```
+drives.
 
 This second call is **best-effort**. If your firmware does not report sensors,
 or your `arcconf` build rejects the argument, the controller chips are simply
 absent and a note appears in the Storage panel — the drive temperatures, and any
 fan curve following them, keep working untouched.
 
-The controller serial number, world-wide name and SAS addresses are deliberately
-not parsed, so they can never reach `/api/state` — which is exactly the output
-people paste into bug reports.
+The serial number, world-wide name and SAS addresses of the controller are not
+read at all. The serial numbers of the drives are shown only to a browser that
+has entered the key.
 
 **Sensor ids are keyed on the physical slot** (`arcconf:1:slot3`), not on
 `/dev/sdX`. Kernel device letters are assigned in discovery order and can move
 between boots; "slot 3" stays the bay you actually pointed a fan at. Drives
 without a reported slot fall back to `arcconf:1:c<channel>d<device>`.
 
-The Storage panel also shows peak temperature, the controller's own threshold,
-remaining life, power-on hours and S.M.A.R.T. state — the panel highlights a
-drive amber at 80% of its threshold and red at 90%.
+The Storage panel also shows the highest temperature so far, the limit that the
+drive reports, remaining life, hours and the S.M.A.R.T. state.
 
-### Configuration
+`arcconf` runs in a thread of its own, so a slow controller never delays the
+fans. An answer that cannot be read is skipped and reported, and the reading goes
+on. If there is no good answer for three intervals, the values count as missing:
+the fans that follow them do not slow down, and there is an alarm.
 
-```jsonc
-"storage": {
-  "enabled": true,
-  "provider": "arcconf",
-  "command": "arcconf",   // file-only, see the warning below
-  "controller": 1,
-  "interval": 30.0,       // seconds between polls; arcconf is slow
-  "timeout": 20.0,
-  "stale_after": 120.0    // drop the sensors if polling stops working
-}
-```
+`storage.command`, the program that is run, can be changed only in the settings
+file on the server. It runs as root.
 
-If `arcconf` is not installed, or the controller stops answering, the poll fails
-and after `stale_after` the drive sensors are **removed from the catalog**. Any
-fan bound to one then reports `sensor lost → failsafe` and goes to the failsafe
-duty, rather than running on a temperature from ten minutes ago. `stale_after`
-is automatically raised to at least `2 × interval + 30 s` so the sensors cannot
-flap in and out between polls.
-
-> **`storage.command` cannot be changed through the web UI or API.** It names a
-> binary the daemon executes as root, so accepting it over HTTP would turn any
-> request that reaches the API into arbitrary root code execution. The running
-> value always wins; change it by editing the config file and restarting. Every
-> other storage setting is safe to change from the UI.
-
-Only `arcconf` is implemented today. Other controllers (`storcli`, `perccli`,
+Only `arcconf` is supported today. Other controllers (`storcli`, `perccli`,
 `smartctl` for plain SATA) would each need their own parser.
-
-## Naming sensors and choosing what is graphed
-
-**Sensors** in the header opens a dialog listing every detected sensor, grouped
-by source, with its live reading.
-
-*Rename* any of them. `Commander Pro · Probe 2` tells you nothing once the probe
-is cable-tied to a drive cage; `Drive cage intake` does. Names are stored
-server-side and applied centrally, so fan cards, the sensor pickers and the
-chart legend all agree, in every browser. The original name is kept underneath
-as a reminder, and clearing the box restores it.
-
-*Graph* controls what the history chart plots. Any sensor a fan is using is
-always graphed — its checkbox shows which fan rather than offering a choice that
-would be overridden. Tick anything else to add it, whether or not a fan uses it.
-Because the daemon records **every** sensor on every tick, a sensor added to the
-chart immediately shows its full back-history rather than starting from now.
-
-```jsonc
-"sensor_names": { "cpro:temp1": "Drive cage intake" },
-"ui": { "chart_sensors": ["hwmon:coretemp:temp1"] }
-```
-
-`sensor_names` is replaced wholesale by `PUT /api/config`, not merged: an absent
-key has to mean *removed*, which a recursive merge cannot express.
-
-## Appearance
-
-**Settings -> Theme** switches between Dark, Light and System (which follows the
-browser/OS preference and updates live if it changes).
-
-**Accent colour** has eight presets plus a full colour picker for anything else.
-Changes apply instantly - no Apply needed - and save to the server, so the look
-follows you to any browser rather than living in one machine's localStorage. Up
-to **10 favourite colours** can be saved; hover a favourite to remove it.
-
-In the **History** chart, each legend entry is a toggle: click a series to
-hide or show it, shift-click to see it on its own, and **Show all** to bring
-everything back. That selection is remembered per browser, not on the server.
-
-**Reading and zooming the chart.** Hover anywhere on the chart and a crosshair
-snaps to the nearest sample, with a dot on every visible line and a readout of
-each value at that moment, sorted highest first. The line closest to the
-pointer is emphasised, so pointing at one trace reads out that trace.
-
-Drag across the chart to zoom into that stretch of time. The zoomed view asks
-the daemon for just that window, so it shows the real detail recorded there
-rather than stretching the points already on screen. Zoom again to go deeper;
-**Zoom out** steps back one level, and double-click, **Reset zoom** or Esc
-returns to the live view. A zoomed view is a fixed stretch of the past, so the
-automatic refresh leaves it alone until you zoom out.
-
-The chart history is saved to `/var/lib/corsair-fanctl/history.json` every
-five minutes and on shutdown, and read back at startup, so restarting the
-service does not wipe the chart. It is one bounded file overwritten in place,
-a few megabytes at most, so the cadence is kept slow to spare the SSD; a
-graceful stop always saves everything, and only a hard crash can lose the
-last few minutes. If the file cannot be written the daemon logs a warning once
-and carries on. `history.seconds` (Settings → History retained) sets how much is
-kept, 7 hours by default. Like `storage.command`, `history.file` can only be
-changed in the config file, since it names a path the daemon writes as root.
-
-Chart series colours are deliberately *not* tied to the accent: a categorical
-palette needs its colours distinguishable from each other, which is a different
-problem from picking a brand colour. The chart does swap to a darker palette in
-light mode so the lines stay readable on white.
-
-```jsonc
-"ui": {
-  "theme": "dark",          // dark | light | system
-  "accent": "#4aa3ff",      // #rrggbb, validated server-side
-  "favorites": ["#3fb950"]  // max 10
-}
-```
-
-## Access control
-
-The UI is unauthenticated by default, which is fine on a management VLAN and
-not fine on anything routable. To require a token:
-
-```bash
-python3 - <<'PY'
-import json, secrets
-path = "/etc/corsair-fanctl/config.json"
-cfg = json.load(open(path))
-cfg["http"]["auth_token"] = secrets.token_urlsafe(24)
-json.dump(cfg, open(path, "w"), indent=2)
-print("token:", cfg["http"]["auth_token"])
-PY
-systemctl restart corsair-fanctl
-```
-
-Then open `http://<host>:8899/?token=<token>` once; the browser remembers it.
-API clients can send `Authorization: Bearer <token>` or `X-Auth-Token`.
-
-To bind to localhost only and reach it over an SSH tunnel, set
-`http.bind` to `127.0.0.1` and restart, then:
-`ssh -L 8899:127.0.0.1:8899 root@<host>`.
 
 ## HTTP API
 
-All routes are JSON. `/healthz` is the only one that skips authentication.
+Reading is open. Everything that changes something needs the key, JSON as the
+content type, and no page of another site as its origin. It is accepted at the
+encrypted address, and from the server itself.
 
-`POST` and `PUT` bodies **must** be sent with `Content-Type: application/json`,
-and a request carrying an `Origin` header from another site is refused with
-403. That is what stops a random web page open in a browser on your LAN from
-turning the fans off through the unauthenticated API; the web UI and `curl`
-with the header shown below are unaffected.
+```bash
+curl --cacert fan.pem -X POST https://192.0.2.10:8900/api/fan/3 \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"mode": "fixed", "fixed_duty": 35}'
+```
+
+`fan.pem` is the certificate without its private key. Make it on the server and copy
+it: `openssl x509 -in /var/lib/corsair-fanctl-web/certificate.pem -out fan.pem`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/state` | Live snapshot: temps, RPM, duties, per-channel reason, sensor catalog, config, and the host's physical NICs (`nics`: name, up, speed_mbit) |
-| `GET` | `/api/history?since=<epoch>&until=<epoch>&points=<n>` | Time series for charts; `until` bounds a zoomed window |
-| `GET` | `/api/config` | Current config |
-| `PUT` | `/api/config` | Replace the config (normalised, clamped, persisted) |
-| `POST` | `/api/fan/<1-6>` | Patch one fan's settings |
-| `POST` | `/api/identify/<1-6>` | Run a channel at a duty briefly: `{"duty":100,"seconds":5}` |
-| `POST` | `/api/storage/refresh` | Poll the storage controller immediately |
-| `POST` | `/api/reconnect` | Drop and re-open the device |
+| `GET` | `/api/state` | everything the page shows |
+| `GET` | `/api/history?range=24h` | `15m`, `1h`, `6h`, `24h` or `7d`; temperatures and duties as separate groups |
+| `GET` | `/api/history?since=&until=&points=` | samples between two times, as in version 1 |
+| `GET` | `/api/config` | the settings with their `revision` |
+| `GET` | `/healthz` | is the control loop at work? |
+| `PUT` | `/api/config` | change what is named, leave the rest; needs the `revision` |
+| `POST` | `/api/fan/<1-6>` | change settings of one fan |
+| `POST` | `/api/fan/<1-6>/override` | manual speed: `{"duty": 60, "seconds": 1800}`, up to 14400; `{"clear": true}` |
+| `POST` | `/api/fan/<1-6>/identify` | fan test: `{"duty": 100, "seconds": 5}` |
+| `POST` | `/api/alarms/test` | send a test message |
+| `POST` | `/api/unlock`, `/api/lock` | session of a browser |
 
-`nics` is not used for fan control. The Proxmox API reports no link speeds,
-and this daemon already runs on the host, so it reads each physical NIC's
-speed and link state from `/sys/class/net` for dashboards such as
-[proxmox-rackdash](https://github.com/rph81/proxmox-rackdash) to scale their
-network gauges. A NIC with no cable reports `up: false` and no speed.
+| Status | Meaning |
+|---|---|
+| 400 | the request is not valid; `error` says what |
+| 401 | the key is missing or wrong |
+| 403 | the address is not encrypted, the request comes from another site, or no key has been created yet |
+| 409 | the settings were changed since this `revision`; read them again |
+| 421 | the page was opened under a name that it does not know |
+| 422 | not possible now, for example a fan test while something is hot |
+| 429 | too many wrong keys; wait a minute |
+| 503 | the fan control does not answer |
+| 507 | the settings could not be written, so nothing was changed |
 
-```bash
-# Put the drive-cage fan on a fixed 35%
-curl -X POST -H 'Content-Type: application/json' localhost:8899/api/fan/3 -d '{"mode":"fixed","fixed_duty":35}'
-
-# Point fan 2 at both a probe and the CPU, following whichever is hotter
-curl -X POST -H 'Content-Type: application/json' localhost:8899/api/fan/2 \
-  -d '{"sensors":["cpro:temp1","hwmon:coretemp:temp1"],"mix":"max"}'
-```
+`nics` in `/api/state` lists the network ports of the host with their link speed.
+The fans do not need it: the Proxmox API has no link speeds, and
+[proxmox-rackdash](https://github.com/rph81/proxmox-rackdash) scales its dials
+with it.
 
 ## Running it on the host, not in a container
 
@@ -556,98 +571,76 @@ Install this on the **PVE host itself**. Fan control needs to write to
 `/sys/class/hwmon/*/pwm*` (or open `/dev/hidraw*`), and neither works cleanly
 from an unprivileged LXC: sysfs is mounted read-only inside the container, and
 passing the raw HID device through means giving the container hardware access
-you probably do not want. The daemon is a single Python process using a few MB
-of RAM — it is a poor trade to containerise it.
+you probably do not want.
 
 If you want the UI reachable from a container or reverse proxy anyway, proxy to
-the host's port rather than moving the daemon.
+the host's encrypted port, and allow its name with `corsair-fanctl web --allow-name`.
 
 ## Troubleshooting
 
-**The UI says "device not connected".**
-Check that the device is visible and the module is loaded:
+**"Device not connected".** Is it visible, and is the driver loaded?
 
 ```bash
-lsusb | grep 1b1c            # 1b1c:0c10 is the Commander Pro
-lsmod | grep corsair         # corsair_cpro should be listed
+lsusb | grep 1b1c                              # 1b1c:0c10 is the Commander Pro
 modprobe corsair-cpro
-ls -l /sys/class/hwmon/*/name | xargs -n1 dirname 2>/dev/null
-grep -l corsair-cpro /sys/class/hwmon/*/name
+grep -l corsaircpro /sys/class/hwmon/*/name    # the driver writes it without a hyphen
+corsair-fanctl check
 ```
 
-**Fans are stuck at 80%.** That is the failsafe. Either no sensor is assigned to
-that channel, or its sensors stopped reading. The channel's badge in the UI says
-which.
+**A fan stays at 80 %.** It has no sensor to follow, a sensor is missing, or
+another fan has stopped. The label on its card says which.
 
-**A fan reads 0 RPM but is spinning** (or the reverse). Three-pin DC fans report
-RPM only when the channel is set to DC mode. The Commander Pro auto-detects this
-at initialisation — unplug/replug the fan and restart the service to re-detect.
+**A fan is reported as stopped but turns.** It has no speed signal. Mark it as a
+2-wire fan. A 3-pin fan reports its speed only in DC mode, which is detected at
+the start: unplug it, plug it in again and restart the core.
 
-**A fan will not start at low duty.** Raise **spin-up duty** or **spin-up time**
-in that channel's Advanced section, or raise **min duty**. DC fans typically
-need 30–40% to start even if they will keep running at 15%.
+**A fan does not start at a low duty.** Raise **spin-up duty**, **spin-up time** or
+**min duty**. DC fans often need 30 to 40 % to start.
 
-**The Storage panel is missing entirely (no panel, not even an error).** The
-daemon is running older code — the panel only exists from v1.1.0. Check what is
-actually running, which the header also shows next to the device name:
+**No drives.** Does `arcconf` answer as root? If it lies in an unusual place, set
+`storage.command` in the settings file. `storage.enabled: false` hides the panel.
 
 ```bash
-curl -s localhost:8899/api/state | python3 -c "import json,sys; print(json.load(sys.stdin).get('version','pre-1.1.0'))"
-systemctl restart corsair-fanctl
+arcconf getconfig 1 PD | grep -c "Current Temperature"
 ```
 
-**The Storage panel says "unavailable".** Check that `arcconf` is on `PATH` and
-answers as root:
+**"This address is not known to the program".** The page was opened under a name
+that has to be allowed first: `corsair-fanctl web --allow-name <name>`.
 
-```bash
-which arcconf && arcconf getconfig 1 PD | grep -c "Current Temperature"
-```
-
-The daemon looks for it on the service `PATH` (which systemd keeps minimal) and
-in the usual Adaptec locations — `/usr/Arcconf`, `/usr/StorMan`, `/opt/arcconf`
-and friends. The path it settled on is shown in the Storage panel header. If it
-lives somewhere else, set the full path in `storage.command` in the config file
-(not from the UI — see above) and restart. Set
-`storage.enabled: false` to hide the panel entirely.
-
-**Changes to `bind` or `port` did nothing.** Those are read at startup:
-`systemctl restart corsair-fanctl`.
-
-**Logs:** `journalctl -u corsair-fanctl -f`
+**The key is lost.** `corsair-fanctl key --new`.
 
 ## Development
 
-`tools/devsim.py` runs the whole daemon against a simulated Commander Pro — a
-fake sysfs tree plus a thermal model where temperatures actually respond to the
-duties the control loop writes. No hardware needed:
+No hardware is needed. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-python3 tools/devsim.py --port 8899    # then open http://127.0.0.1:8899/
-python3 tools/selftest.py              # curve, config and control-loop tests
+python3 tools/devsim.py --port 8894     # both processes on a simulated computer
+python3 tools/selftest.py               # all tests
 ```
-
-## Layout
 
 ```
 fanctl/
-  backends.py    hwmon and liquidctl transports, auto-selection
-  config.py      defaults, normalisation/clamping, atomic save
-  controller.py  the control loop; owns the device
-  curves.py      interpolation, hysteresis, slew limiting, spin-up
-  sensors.py     hwmon temperature discovery, sensor mixing
-  arcconf.py     Adaptec/Microsemi drive temperatures (parser + poller)
-  history.py     ring buffer for the charts, saved to disk across restarts
-  httpd.py       stdlib HTTP server, JSON API, static files
-web/             single-page UI: no framework, no build step
-tools/           devsim.py (simulator), selftest.py, fixtures/
-systemd/         the service unit
-docs/            screenshot
-.github/         CI workflow and issue templates
+  core.py        the core service        web.py       the web service
+  controller.py  the control loop        guard.py     requests, key, sessions
+  certificate.py the encrypted address and its certificate
+  curves.py      from temperature to duty  ipc.py     the socket between the two
+  limits.py      limits for each kind    settings.py  files that survive a crash
+  sensors.py     temperatures of the host  config.py  defaults and valid ranges
+  arcconf.py     drives behind Adaptec   history.py   the last seven days
+  backends.py    kernel driver, liquidctl  alarms.py, mailer.py  messages
+  install.py     installation, update, way back
+web/             the page: no framework, no build step. neu.js and neu.css are the
+                 controls and the look, shared with proxmox-rackdash
+systemd/         the services, with every restriction explained
+bin/             how the services and the command are started
+tools/           tests and simulator
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the tests without
-hardware, and [CHANGELOG.md](CHANGELOG.md) for version history.
+[CHANGELOG.md](CHANGELOG.md) lists what has changed.
 
 ## Licence
 
 MIT.
+
+The typeface Figtree in `web/` is under the SIL Open Font License, see
+`web/OFL.txt`.
