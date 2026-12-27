@@ -241,6 +241,7 @@ async function works(browser, sim) {
   await page.until("document.querySelectorAll('.hg')[1].querySelectorAll('circle').length === 5", 'five fans in the graph');
   await page.click('.hg:last-child .chs button');
   check('a name switches its line off', await page.run("document.querySelectorAll('.hg')[1].querySelectorAll('.hst circle').length"), 4);
+  check('twelve lines have twelve colours', await page.run("import('./neu.js').then(m=>new Set([...Array(12).keys()].map(i=>{const e=document.createElement('i');e.style.color=m.lineColour(i);document.body.append(e);const c=getComputedStyle(e).color;e.remove();return c})).size)"), 12);
   check('the added sensor is in the graph', /Drive 1/.test(await page.text('.hg .chs')));
   const [x, y] = await page.spot('.hst', 0.3, 0.5);
   await page.drag([x, y], [x + 200, y]);

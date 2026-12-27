@@ -229,7 +229,7 @@ function sensorTiles() {
   // The cores of a processor follow its own value; they are listed in the settings.
   const core = (s) => s.kind === 'processor' && / Core \d+$/.test(s.default_label || s.label);
   return { node, row, get count() { return count; }, update() {
-    const used = new Set([...state.config.fans.flatMap((f) => (f.enabled ? f.sensors : [])), ...state.config.ui.chart_sensors]);
+    const used = new Set(state.config.fans.flatMap((f) => (f.enabled ? f.sensors : [])));
     const all = state.snapshot.sensors.filter((s) => s.kind !== 'drive' && (used.has(s.id) || (!core(s) && !s.id.endsWith(':max')))), now = all.map((s) => s.id).join();
     count = all.length; node.hidden = !count;
     if (now !== shape) { shape = now; tiles.clear(); for (const s of all) tiles.set(s.id, tileOf()); row.replaceChildren(...[...tiles.values()].map((t) => t.node)); }

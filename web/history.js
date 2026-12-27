@@ -1,16 +1,16 @@
 /* The history: temperatures above, fan power below, both on the same time line. */
 
-import { button, chart, chartGroup, degrees, h, isNumber, lineColour, segment } from './neu.js';
+import { button, chart, chartGroup, COLOURS, degrees, h, isNumber, lineColour, segment } from './neu.js';
 import { link, nameOf, state } from './core.js';
 
 const RANGES = [['15m', '15 min'], ['1h', '1 hour'], ['6h', '6 hours'], ['24h', '24 hours'], ['7d', '7 days']];
-const LINES = 6;                               // more at once cannot be told apart at a glance
 
-/** Every line that can be shown. Its colour belongs to it, whatever else is switched on. */
+/** Every line that can be shown. Its colour belongs to it, whatever else is switched on.
+ * When the colours begin again the lines are dashed, and shown only on request. */
 function linesOf() {
   const ids = [...new Set([...state.config.fans.flatMap((fan) => fan.sensors), ...state.config.ui.chart_sensors])];
   return {
-    temps: ids.map((id, i) => ({ key: id, name: nameOf(id), colour: lineColour(i), dash: i % 12 >= LINES, usual: i < LINES })),
+    temps: ids.map((id, i) => ({ key: id, name: nameOf(id), colour: lineColour(i), dash: i % (2 * COLOURS) >= COLOURS, usual: i < COLOURS })),
     duty: state.snapshot.fans.filter((fan) => fan.connected).map((fan) => ({
       key: String(fan.index), name: state.config.fans.find((f) => f.index === fan.index).name, colour: lineColour(fan.index - 1), usual: true })),
   };

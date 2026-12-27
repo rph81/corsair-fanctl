@@ -511,8 +511,10 @@ export function server({ keyText, onaccess = () => {}, own = async () => undefin
 
 // ------------------------------------------------------------------- charts
 
-const LINE = { 1: 'var(--c1)', 2: 'var(--c2)', 3: 'var(--c3)', 4: 'var(--c4)', 5: 'var(--c5)', 6: 'var(--c6)' };
-export const lineColour = (i) => LINE[(i % 6) + 1];
+/** Twelve colours that can be told apart on both surfaces: blue, orange, violet, green, pink, cyan,
+ * yellow, white or black, red, indigo, brown, lime. After that they begin again. */
+export const COLOURS = 12;
+export const lineColour = (i) => `var(--c${(i % COLOURS) + 1})`;
 
 const STEPS = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
 function timeMarks(from, to, room) {
@@ -565,15 +567,17 @@ export function chart({ label, group = chartGroup(), low = null, high = null, fo
     const scale = low !== null && high !== null
       ? { lo: low, hi: high, marks: marks || niceScale(low, high).marks }
       : niceScale(low ?? Math.min(...(values.length ? values : [0])), Math.max(...(values.length ? values : [1])), H < 130 ? 2 : 4);
-    const right = names && data.series.length ? Math.min(W * 0.36, 16 + Math.max(...data.series.map((l) => l.name.length)) * 7.2) : 12;
+    // Names that do not fit one below the other are left to the buttons above the graph.
+    const named = names && data.series.length * 15 <= H - 20;
+    const right = named && data.series.length ? Math.min(W * 0.36, 16 + Math.max(...data.series.map((l) => l.name.length)) * 7.2) : 12;
     const texts = scale.marks.map(axis), left = 12 + Math.max(...texts.map((t) => t.length)) * 7.2;
-    return { W, H, from, to, seen, values, scale, texts, left, right };
+    return { W, H, from, to, seen, values, scale, texts, left, right, named };
   }
 
   function redraw() {
     const mine = measure();
     if (!mine) return;
-    const { W, H, from, to, seen, values, scale, texts } = mine;
+    const { W, H, from, to, seen, values, scale, texts, named } = mine;
     // Charts of a group start and end at the same place, so that moments align.
     const all = group.members.map((m) => (m === member ? mine : m.measure())).filter(Boolean);
     const L = Math.max(...all.map((m) => m.left)), room = Math.max(...all.map((m) => m.right));
@@ -603,7 +607,7 @@ export function chart({ label, group = chartGroup(), low = null, high = null, fo
       out.push(s('circle', { cx: x(end[0]), cy, r: 4.5, style: { fill: line.colour } }));
       ends.push({ name: line.name, y: cy, colour: line.colour });
     });
-    if (names) {
+    if (named) {
       ends.sort((a, b) => a.y - b.y);
       for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 15);
       for (let i = ends.length - 1, edge = H - plot.B; i >= 0; i--) { ends[i].y = Math.min(ends[i].y, edge); edge = ends[i].y - 15; }
@@ -632,8 +636,11 @@ export function chart({ label, group = chartGroup(), low = null, high = null, fo
     const date = new Date(moment * 1000), far = Date.now() / 1000 - moment > 72000;
     tip.replaceChildren(h('b', null, `${far ? `${day(date)}, ` : ''}${clock(date)}:${two(date.getSeconds())}`),
       ...rows.map(([line, p]) => h('span', null, h('i', { class: 'ky', style: { '--c': line.colour } }), line.name, h('b', null, format(p[1])))));
+    tip.style.setProperty('--cols', rows.length > 6 && plot.W > 560 ? 2 : 1);
     tip.hidden = false;
     const width = tip.offsetWidth;
+    // A long list reaches out of the graph at the top, not over the page below.
+    tip.style.setProperty('top', `${Math.min(8, plot.H - tip.offsetHeight - 4)}px`);
     tip.style.setProperty('left', `${clamp(at + 14 + width > plot.W ? at - width - 14 : at + 14, 0, Math.max(0, plot.W - width))}px`);
   }
 
