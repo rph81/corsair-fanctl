@@ -175,19 +175,21 @@ async function looks(browser, sim) {
 async function works(browser, sim) {
   const page = await visit(browser, sim, { width: 1280, height: 900, dark: true }), fan = async (i = 0) => (await sim.saved()).fans[i];
   const keep = "document.querySelector('[data-do=save]')";
+  check('without a change there is nothing to save', await page.run(`${keep}.hidden`), true);
   await rename(page, 'First');
-  check('a change waits to be saved', await page.run(`${keep}.disabled`), false);
+  check('a change waits to be saved', await page.run(`${keep}.hidden`), false);
+  check('the card with the change says so, the others do not', await page.run("[...document.querySelectorAll('.ed')].map((e)=>[...e.querySelectorAll('.wt,.ft .bt')].filter((x)=>!x.hidden).map((x)=>x.textContent.split(' ')[0]).filter((x)=>['Find','Not','Discard','Save'].includes(x)).join())"), ['Not,Discard,Save', 'Find', 'Find', 'Find', 'Find']);
   await page.go('settings'); check('the settings show that something on the main page is not saved', await page.count('#done.un'), 1); await page.go('fans');
-  check('and it is still there', await page.run(`${keep}.disabled`), false);
+  check('and it is still there', await page.run(`${keep}.hidden`), false);
   await page.click('[data-do=save]'); await enter(page, 'not-the-key');
   await page.until("document.querySelector('dialog [role=alert]').textContent.includes('not correct')", 'the answer to a wrong key');
   await page.press('Only view', 'dialog'); await closed(page);
   check('nothing is saved without the key', (await fan()).name, 'Front');
-  check('the change is still there to be saved', await page.run(`${keep}.disabled`), false);
+  check('the change is still there to be saved', await page.run(`${keep}.hidden`), false);
   await page.click('[data-do=save]'); await enter(page, sim.key);
-  await page.until(`${keep}.disabled`, 'the saved change');
+  await page.until(`${keep}.hidden`, 'the saved change');
   check('the change is saved after the key was entered', (await fan()).name, 'First');
-  await rename(page, '<b id=evil>Second</b>'); await page.click('[data-do=save]'); await page.until(`${keep}.disabled`, 'the second change');
+  await rename(page, '<b id=evil>Second</b>'); await page.click('[data-do=save]'); await page.until(`${keep}.hidden`, 'the second change');
   check('the key is asked for only once', (await fan()).name, '<b id=evil>Second</b>');
   check('a name never becomes a part of the page', await page.count('#evil'), 0);
   check('no script can read the session, and no key is stored', await page.run('[document.cookie, localStorage.length, sessionStorage.length]'), ['', 0, 0]);
@@ -195,7 +197,7 @@ async function works(browser, sim) {
   // Somebody else changes something else: that is no reason to ask.
   await rename(page, 'Mine');
   check('another device saves', await sim.elsewhere({ sensor_names: { 'cpro:temp1': 'Theirs' } }), 200);
-  await page.click('[data-do=save]'); await page.until(`${keep}.disabled`, 'the change next to another one');
+  await page.click('[data-do=save]'); await page.until(`${keep}.hidden`, 'the change next to another one');
   check('both changes are kept', [(await fan()).name, (await sim.saved()).sensor_names['cpro:temp1']], ['Mine', 'Theirs']);
   // The same setting: here only a person can decide.
   for (const [button, result, open] of [['Go back', 'Theirs 1', true], ['Keep theirs', 'Theirs 2', false], ['Save mine', 'Mine 3', false]]) {
@@ -204,14 +206,14 @@ async function works(browser, sim) {
     await sim.elsewhere({ fans: [{ index: 1, name: `Theirs ${n}` }] });
     await page.click('[data-do=save]'); await asks(page, 'Changed elsewhere');
     await page.press(button, 'dialog'); await closed(page); await pause(400);
-    check(`“${button}” does what it says`, [(await fan()).name, await page.run(`!${keep}.disabled`)], [result, open]);
+    check(`“${button}” does what it says`, [(await fan()).name, await page.run(`!${keep}.hidden`)], [result, open]);
     if (open) { await page.press('Discard'); check('a change can be discarded', await page.text('.ed h2'), 'Theirs 1'); }
   }
 
   // A curve with the mouse and with the keyboard.
   const spot = await page.spot('.crs .pt[data-i="2"]');
   await page.drag(spot, [spot[0] + 12, spot[1] - 15]); await page.key('ArrowUp'); await page.click('[data-do=save]');
-  await page.until(`${keep}.disabled`, 'the saved curve');
+  await page.until(`${keep}.hidden`, 'the saved curve');
   const moved = (await fan()).curve[2];
   check('a point was moved', [moved[0] > 50 && moved[0] < 60, moved[1] > 50 && moved[1] < 75], [true, true]);
 
@@ -255,6 +257,7 @@ async function works(browser, sim) {
   // Safari enlarges a moving calc() twice on an enlarged page; this browser does not, so the form of the value is checked.
   check('the width of a bar is a plain percentage', await page.run("[...document.querySelectorAll('.trk i,.bar i')].every(i=>/^[\\d.]+%$/.test(i.style.width))"));
   await page.run("document.querySelector('[data-mark=\"drive warn\"]').focus()"); await page.key('ArrowLeft'); await page.key('ArrowLeft');
+  check('the limits can be saved after a change', await page.run(`${keep}.hidden`), false);
   check('a limit is not used before it is saved', (await sim.state()).limits.drive.warn, 60);
   await page.click('[data-do=save]'); await until(async () => (await sim.state()).limits.drive.warn === 58, 'the new limit');
   await page.until("[...document.querySelectorAll('.lm .low')].some(b=>!b.hidden)", 'the way back');

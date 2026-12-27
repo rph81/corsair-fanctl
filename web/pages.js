@@ -168,7 +168,7 @@ function limits() {
     if (mail.dataset.text !== text) { mail.dataset.text = text; mail.replaceChildren(...(on ? [icon('ok')] : []), 'Server e-mail'); mail.classList.toggle('cur', on); mail.setAttribute('aria-pressed', on); }
     test.disabled = !state.config.alarms.email;
     put(waiting, state.snapshot.mail.waiting ? `${state.snapshot.mail.waiting} not sent yet` : ''); waiting.hidden = !state.snapshot.mail.waiting;
-    keep.disabled = undo.hidden = !state.limits;
+    keep.hidden = undo.hidden = !state.limits;
   } };
 }
 

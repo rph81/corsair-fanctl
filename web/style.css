@@ -16,6 +16,7 @@ h1{font-size:27px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}h2{fo
 .now{display:grid;grid-template-columns:140px 1fr;gap:20px;align-items:center;flex:1}.now>:first-child{width:140px;height:140px}.by{display:grid;gap:10px;min-width:0}.by .sgm{width:100%;max-width:340px}.by .sgm button{padding:0 6px}
 .ed .why{font-size:13.5px;line-height:1.4}.lasts:empty{display:none}.lasts small{width:100%}.lasts .bt{height:40px;padding:0 12px;font-size:13.5px}
 .ed .bt{height:40px;padding:0 14px;font-size:13.5px;flex:none}.ed .fo,.ed .pts,.ed .ft{gap:8px}.ed .pts .bt{padding:0 12px}@container(max-width:640px){.lng{display:none}}
+.wt{color:var(--am);font-weight:600;font-size:13.5px;margin:0 4px 0 8px}
 .ed .hol{flex:none;height:clamp(230px,calc(.56*var(--rest)),560px);padding:8px}.ed .hol.plain{display:grid;place-items:center;padding:24px}.say{display:grid;gap:16px;max-width:440px;line-height:1.45}
 
 /* the temperatures */

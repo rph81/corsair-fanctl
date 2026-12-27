@@ -86,8 +86,9 @@ function fanCard(index) {
     if (await command(`/api/fan/${index}/identify`, { duty: 100, seconds: 5 })) toast(`${fanSettings(index).name} runs at full speed for 5 seconds.`);
   }, { title: 'It runs at full speed for 5 seconds' });
   const undo = button('Discard', () => { state.drafts.delete(index); curve.update({ points: fanSettings(index).curve }); app.render(); });
-  const keep = button('Save', () => saveFan(index), { class: 'go', 'data-do': 'save' });
-  const foot = h('div', { class: 'chs ft' }, points, identify, h('span', { class: 'sp' }), button(h('span', null, 'More', long(' settings')), () => moreSettings(index), { 'data-do': 'more' }), undo, keep);
+  const keep = button('Save', () => saveFan(index), { class: 'go', 'data-do': 'save' }), waits = h('small', { class: 'wt lng' }, 'Not saved yet');
+  const more = button(h('span', null, 'More', long(' settings')), () => moreSettings(index), { 'data-do': 'more' });
+  const foot = h('div', { class: 'chs ft' }, points, identify, h('span', { class: 'sp' }), more, waits, undo, keep);
   const node = h('section', { class: 'pn ed', 'data-fan': index }, h('div', { class: 'hd' }, title, state2),
     h('div', { class: 'now' }, d.node, h('div', { class: 'by' }, mode, after, note, follows)), hol, foot);
   const drawPoints = () => { less.disabled = fanSettings(index).curve.length < 3 || curve.chosen < 0; add.disabled = fanSettings(index).curve.length >= 24; };
@@ -145,7 +146,10 @@ function fanCard(index) {
         ...cfg.sensors.map((id) => button(nameOf(id), ask, { class: 'cur' })), button([icon('plus', 16), h('span', { class: 'lng' }, 'Sensor')], ask, { 'data-do': 'sensors', 'aria-label': 'Choose the sensors', title: 'Choose the sensors' })]));
     }
     identify.disabled = !f.connected || !cfg.enabled;
-    const unsaved = state.drafts.has(index); keep.disabled = !unsaved; undo.hidden = !unsaved;
+    // Only a lasting change has to be saved. While one waits, its buttons take the place of “Find this fan”.
+    const unsaved = state.drafts.has(index);
+    if (!unsaved && [undo, keep].includes(document.activeElement)) more.focus({ preventScroll: true });
+    waits.hidden = undo.hidden = keep.hidden = !unsaved; identify.hidden = unsaved;
   } };
 }
 

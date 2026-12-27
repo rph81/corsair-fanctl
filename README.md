@@ -79,7 +79,7 @@ yet. For each fan that you use:
 1. Press **Find this fan** on its card to see which one it is. It runs at full speed for five seconds. The page asks for the key once.
 2. Give it a name under **More settings**, and choose what it follows with
    **+ Sensor**.
-3. Shape the curve and press **Save**.
+3. Shape the curve and press **Save**, which appears after a change.
 
 Then mark every 2-wire fan under **Settings**, and press **Send a test**
 there to see whether e-mail arrives.
