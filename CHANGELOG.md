@@ -3,6 +3,14 @@
 All notable changes to this project are documented here.
 This project follows [semantic versioning](https://semver.org/).
 
+## [2.0.1]
+
+### Fixed
+- A long value such as 100 % no longer runs over the edge of the round middle of a
+  dial.
+- With a manual speed, the time of the return to the curve is on one line, so that a
+  large monitor still shows the whole page.
+
 ## [2.0.0]
 
 Version 2 keeps everything that version 1 could do and makes it fail safely. It

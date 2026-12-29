@@ -113,13 +113,12 @@ function fanCard(index) {
       choice.node.lastChild.disabled = !f.connected || !cfg.enabled;
     }
     if (!asked || Date.now() > asked.until) mode.choice.set(byHand ? 'manual' : 'auto');
-    const wantAfter = byHand ? `${lasts}` : '';
+    const wantAfter = byHand ? `${lasts} ${clock(new Date(f.until * 1000))}` : '';
     if (wantAfter !== footer) {
       footer = wantAfter;
-      after.replaceChildren(...(byHand ? [h('small', null, `${MODES[cfg.mode]} again after`), ...LASTS.map(([seconds, word]) => button(word, () => { lasts = seconds; manual(find(index).duty, seconds); }, { class: seconds === lasts ? 'cur' : '' }))] : []));
+      after.replaceChildren(...(byHand ? [h('small', null, `Turn the dial. ${MODES[cfg.mode]} again after`), ...LASTS.map(([seconds, word]) => button(word, () => { lasts = seconds; manual(find(index).duty, seconds); }, { class: seconds === lasts ? 'cur' : '' })), h('small', { class: 'at' }, `at ${clock(new Date(f.until * 1000))}`)] : []));
     }
-    put(note, what[3] || (byHand ? `Turn the dial. ${MODES[cfg.mode]} again at ${clock(new Date(f.until * 1000))}.`
-      : f.two_wire ? 'This fan has no speed wire. Its temperature is watched instead.' : ''));
+    put(note, what[3] || (f.two_wire && !byHand ? 'This fan has no speed wire. Its temperature is watched instead.' : ''));
     note.classList.toggle('cb', what[0] === 'cb');
     const info = state.snapshot.device?.fans.find((x) => x.index === index)?.note;
     put(title, cfg.name); note.title = info || '';
