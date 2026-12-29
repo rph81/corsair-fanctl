@@ -208,6 +208,9 @@ export function dial({ size = 118, label = '', onturn = null, low = 0 } = {}) {
     arc.style.setProperty('stroke', now.fault ? 'var(--fault)' : now.colour || valueColour(value));
     arc.style.setProperty('visibility', known ? 'visible' : 'hidden');
     text.textContent = now.text === undefined ? (known ? `${Math.round(value)} %` : '–') : now.text;
+    // A long value such as 100 % is written smaller, so that it stays within the round middle.
+    const wide = [...text.textContent].reduce((sum, sign) => sum + (/[.,\s]/.test(sign) ? 0.5 : sign === '°' ? 0.7 : sign === '%' ? 1.4 : 1), 0);
+    node.style.setProperty('--fit', (wide > 4 ? 3.7 / wide : 1).toFixed(3));
     sub.textContent = now.sub || '';
     sub.hidden = !now.sub;
     const turn = Boolean(onturn && now.turn);

@@ -9,7 +9,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findChrome, launch, pause, LAYOUT, TOUCH } from './browser.mjs';
+import { findChrome, launch, pause, LAYOUT, TOUCH, DIALS } from './browser.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), devsim = join(HERE, 'devsim.py');
 const PYTHON = process.env.PYTHON || 'python3', PORT = Number(process.env.PORT || 8396), PICTURES = process.argv[2];
@@ -243,6 +243,7 @@ async function works(browser, sim) {
   await page.until("document.querySelectorAll('.hg')[1].querySelectorAll('circle').length === 5", 'five fans in the graph');
   await page.click('.hg:last-child .chs button');
   check('a name switches its line off', await page.run("document.querySelectorAll('.hg')[1].querySelectorAll('.hst circle').length"), 4);
+  check('a long value stays within the middle of a dial', await page.run(DIALS), []);
   check('twelve lines have twelve colours', await page.run("import('./neu.js').then(m=>new Set([...Array(12).keys()].map(i=>{const e=document.createElement('i');e.style.color=m.lineColour(i);document.body.append(e);const c=getComputedStyle(e).color;e.remove();return c})).size)"), 12);
   check('the added sensor is in the graph', /Drive 1/.test(await page.text('.hg .chs')));
   const [x, y] = await page.spot('.hst', 0.3, 0.5);

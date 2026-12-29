@@ -41,7 +41,7 @@ b{font-weight:600}small{color:var(--st);font-size:13px}svg{display:block}
 .dl svg{position:absolute;inset:7%;width:86%;height:86%;overflow:visible}
 .dl .v{fill:none;stroke-width:7.5;stroke-linecap:round;transition:stroke-dasharray .5s,stroke .5s}
 .dl .c{position:absolute;inset:23%;border-radius:50%;background:var(--n);box-shadow:var(--up2);display:grid;place-content:center;justify-items:center;text-align:center;line-height:1.05}
-.dl .c b{font-size:calc(var(--d)*.19);letter-spacing:-.02em;white-space:nowrap}.dl .c small{font-size:max(11.5px,calc(var(--d)*.078));white-space:nowrap}
+.dl .c b{font-size:calc(var(--d)*.19*var(--fit,1));letter-spacing:-.02em;white-space:nowrap}.dl .c small{font-size:max(11.5px,calc(var(--d)*.078));white-space:nowrap}
 .dl .kn{fill:light-dark(#fff,#f0f0f0);filter:drop-shadow(0 1px 3px rgba(0,0,0,.55))}
 .dl.tu{cursor:grab;touch-action:none;box-shadow:var(--up)}.dl.tu:active{cursor:grabbing}.dl.tu .v{transition:none}
 .gd{display:grid;justify-items:center;gap:9px;text-align:center;align-content:center}.gd p{font-weight:600;font-size:15px;line-height:1.2}.gd small{white-space:nowrap}

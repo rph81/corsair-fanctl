@@ -94,3 +94,17 @@ return [...new Set(bad)].slice(0,12)})()`;
 
 /** Buttons that are too small for a finger. */
 export const TOUCH = `(()=>[...document.querySelectorAll('button,a,input:not([type=color]),select')].filter(e=>e.offsetParent&&!e.closest('svg')).map(e=>{const r=e.getBoundingClientRect(),a=getComputedStyle(e,'::after'),g=e.closest('.sgm,.svd')?8:0;return [r.width+g,r.height+g,e]}).filter(([w,h])=>w<40||h<40).map(([w,h,e])=>Math.round(w)+'x'+Math.round(h)+' '+(e.getAttribute('aria-label')||e.textContent).trim().slice(0,30)).slice(0,12))()`;
+
+/** Dials of all sizes with long values: every text that leaves the round middle. Empty when all fit. */
+export const DIALS = `import('./neu.js').then(async (m) => {
+  const wrong = [];
+  for (const size of [96, 106, 112, 128, 140, 150, 158]) for (const [value, text] of [[8], [50], [99], [100], [100, '100.0°'], [70, '1,234'], [40, '45.0°']]) {
+    const d = m.dial({ size }); d.update({ value, text, sub: '2,209 rpm' }); document.body.append(d.node);
+    const disc = d.node.querySelector('.c').getBoundingClientRect(), x = disc.x + disc.width / 2, y = disc.y + disc.height / 2;
+    const b = d.node.querySelector('.c b'), range = document.createRange(); range.selectNodeContents(b);
+    const r = range.getBoundingClientRect(), high = r.height * 0.32, middle = r.y + r.height / 2;
+    const far = Math.max(...[r.left, r.right].flatMap((a) => [middle - high, middle + high].map((c) => Math.hypot(a - x, c - y)))) / (disc.width / 2);
+    if (far > 1) wrong.push(size + ' ' + b.textContent + ' ' + far.toFixed(2));
+    d.node.remove();
+  }
+  return wrong; })`;
