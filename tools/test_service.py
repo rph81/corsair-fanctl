@@ -332,9 +332,16 @@ def test_http_interface() -> None:
         check("in the next answer", both.ask("GET", "/api/state")[1]["fans"][0]["reason"], "manual")
         check("ended", both.ask("POST", "/api/fan/1/override", {"clear": True}, key=KEY)[0], 200)
         for body in ({"duty": 50}, {"duty": 50, "seconds": 20000}, {"duty": "x", "seconds": 60},
-                     {"duty": True, "seconds": 60}):
+                     {"duty": True, "seconds": 60}, {"duty": 50, "permanent": "yes"},
+                     {"duty": 50, "seconds": 60, "permanent": True}):
             check(f"{body} is refused", both.ask("POST", "/api/fan/1/override", body, key=KEY)[0],
                   400)
+        check("without a time limit", both.ask("POST", "/api/fan/1/override",
+              {"duty": 55, "permanent": True}, key=KEY)[:2], (200, {"ok": True, "until": None}))
+        check("another speed", both.ask("POST", "/api/fan/1/override",
+              {"duty": 60, "keep": True}, key=KEY)[0], 200)
+        check("applied as well", wait_until(lambda: both.machine.duty(1) == 60))
+        check("and shown", both.ask("GET", "/api/state")[1]["fans"][0]["permanent"], True)
         both.machine.probe(1, 95)
         wait_until(lambda: both.machine.duty(1) == 100)
         status, answer, _ = both.ask("POST", "/api/fan/1/identify", {"duty": 0}, key=KEY)

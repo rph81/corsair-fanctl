@@ -13,7 +13,8 @@ first three asks for:
    to start it again, all others at 80 % or more.
 3. A missing sensor: the fans that follow it never go below their last duty,
    and after 30 seconds not below the failsafe duty.
-4. The fan test ("Identify") and a manual speed, both with an end.
+4. The fan test ("Identify"), which always has an end, and a manual speed, which has
+   one unless it was set without a time limit.
 5. The mode of the fan: curve, fixed or off.
 """
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -60,6 +62,24 @@ class Conflict(Exception):
 
 class NotSaved(Exception):
     """The settings could not be written, so nothing was changed."""
+
+
+def manual_speeds(state_dir: str | None) -> dict[int, float]:
+    """The manual speeds without a time limit, as they were before the restart."""
+    if not state_dir:
+        return {}
+    try:
+        with open(os.path.join(state_dir, "manual.json"), encoding="utf-8") as handle:
+            kept = json.load(handle)
+        speeds = {int(index): float(duty) for index, duty in kept.items()}
+        if not all(0 <= duty <= 100 for duty in speeds.values()):
+            raise ValueError("a speed is not between 0 and 100")
+        return speeds
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+        LOG.warning("the manual speeds could not be read, the curves are used: %s", exc)
+        return {}
 
 
 def device_names(state_dir: str | None) -> dict:
@@ -117,8 +137,14 @@ class Controller:
         self._last_write = clock()
         self._reported: dict | None = None     # what the runtime file contains
 
-        self._manual: dict[int, tuple[float, float, float]] = {}    # duty, end, end on the clock
+        # duty, end, end on the clock, chosen seconds. Without a time limit the end is
+        # infinite and the last two are None; only such a speed outlives a restart.
+        self._manual: dict[int, tuple[float, float, float | None, float | None]] = {}
         self._identify: dict[int, tuple[float, float, float]] = {}
+        self._kept = manual_speeds(state_dir)
+        for fan in self.config["fans"]:
+            if fan["enabled"] and fan["index"] in self._kept:
+                self._manual[fan["index"]] = (self._kept[fan["index"]], math.inf, None, None)
 
         self._started, self._started_wall = clock(), wall()
         self._table: dict[str, sensors.Sensor] = {}
@@ -211,6 +237,7 @@ class Controller:
             save_every = self.config["history"]["save_interval"]
             changed, self._host.changed = self._host.changed, False
             names = self._host.numbers() if changed else None
+            kept = {i: speed[0] for i, speed in self._manual.items() if speed[1] == math.inf}
         if self._outbox:
             for subject, text in mails:
                 try:
@@ -224,6 +251,13 @@ class Controller:
                                       json.dumps(names, indent=1).encode("utf-8"))
             except OSError as exc:
                 LOG.warning("the names of the devices could not be saved: %s", exc)
+        if kept != self._kept and self._state_dir:
+            try:
+                settings.write_atomic(os.path.join(self._state_dir, "manual.json"),
+                                      json.dumps(kept).encode("utf-8"))
+                self._kept = kept
+            except OSError as exc:
+                LOG.warning("the manual speeds could not be saved: %s", exc)
         self._history.maybe_save(save_every)
 
     def _queue_mail(self, subject: str, text: str) -> bool:
@@ -577,7 +611,9 @@ class Controller:
             state["stopped"] = now - state["since"] >= limit
 
     def _end_overrides(self, now: float, hot: set[int], warm: bool) -> None:
-        for index, (_duty, end, _wall) in list(self._manual.items()):
+        for index, (duty, end, _wall, _chosen) in list(self._manual.items()):
+            if index in hot and duty >= 100 and end == math.inf:
+                continue                       # nothing could cool better than this
             if index in hot:
                 LOG.warning("the manual speed of %s ended because a temperature is too high",
                             self._fan_name(index))
@@ -735,7 +771,8 @@ class Controller:
     def _fan_state(self, fan_cfg: dict) -> dict:
         index = fan_cfg["index"]
         fan = self._fans[index]
-        special = self._identify.get(index) or self._manual.get(index)
+        by_hand = self._manual.get(index)
+        special = self._identify.get(index) or by_hand
         missing = self._missing_for(fan_cfg) if fan_cfg["enabled"] else []
         return {
             "index": index,
@@ -744,7 +781,10 @@ class Controller:
             "rpm": self._latest["rpm"].get(index),
             "control_temp": round(fan.control_temp, 1) if fan.control_temp is not None else None,
             "override": special is not None,
-            "until": round(special[2], 1) if special else None,
+            "until": round(special[2], 1) if special and special[2] is not None else None,
+            # The manual speed as it was chosen: for how long, or without a time limit.
+            "manual_seconds": by_hand[3] if by_hand else None,
+            "permanent": bool(by_hand and by_hand[1] == math.inf),
             "reason": fan.reason,
             "connected": index in self._connected(),
             "two_wire": fan_cfg["two_wire"],
@@ -876,21 +916,35 @@ class Controller:
         if not fan["enabled"]:
             raise Refusal(f"{self._fan_name(index)} is not controlled by this program.")
 
-    def override(self, index: int, duty: float, seconds: float) -> dict:
-        """A manual speed. It ends by itself, on an emergency and on a restart."""
+    def override(self, index: int, duty: float, seconds: float | None = None,
+                 permanent: bool = False, keep: bool = False) -> dict:
+        """A manual speed, for one of: `seconds`, `permanent` (no time limit), or `keep`
+        (another speed, while the end stays what it is).
+
+        It gives way when it gets too hot. A restart ends it unless it is permanent.
+        """
         if not 0 <= duty <= 100:
             raise ValueError("the speed must be between 0 and 100")
-        if not 1 <= seconds <= MAX_OVERRIDE_SECONDS:
+        if (seconds is not None) + permanent + keep != 1:
+            raise ValueError("say how long: seconds, permanent or keep")
+        if seconds is not None and not 1 <= seconds <= MAX_OVERRIDE_SECONDS:
             raise ValueError("the time must be between 1 second and 4 hours")
         with self._lock:
             self._check_controlled(index)
             if index in self._hot_fans(self._connected()):
                 raise Refusal("Not possible now: a temperature is too high and the fans run at "
                               "full speed.")
-            until = self._wall() + seconds
-            self._manual[index] = (float(duty), self._clock() + seconds, until)
+            if keep:
+                if index not in self._manual:
+                    raise Refusal("The manual speed has ended.")
+                end, until, chosen = self._manual[index][1:]
+            elif permanent:
+                end, until, chosen = math.inf, None, None
+            else:
+                end, until, chosen = self._clock() + seconds, self._wall() + seconds, seconds
+            self._manual[index] = (float(duty), end, until, chosen)
         self._wake.set()
-        return {"until": round(until, 1)}
+        return {"until": round(until, 1) if until is not None else None}
 
     def clear_override(self, index: int) -> None:
         with self._lock:

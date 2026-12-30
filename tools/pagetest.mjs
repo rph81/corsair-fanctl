@@ -225,6 +225,25 @@ async function works(browser, sim) {
   await until(async () => (await sim.state()).fans[0].target === 100, 'the turned dial');
   const left = (await sim.state()).fans[0].until - Date.now() / 1000;
   check('a manual speed lasts an hour at first', left > 3500 && left <= 3601);
+  // Every fan has its own time, and "No limit" has none.
+  const second = '.ed[data-fan="2"]', times = async () => (await sim.state()).fans.slice(0, 2).map((f) => [f.reason, f.manual_seconds, f.permanent]);
+  const lit = (card) => page.run(`document.querySelector('${card} .lasts .cur')?.textContent`);
+  await page.press('30 min', '.ed .lasts'); await page.press('Manual', `${second} .md`);
+  await page.until(`document.querySelector('${second} .lasts .bt')`, 'the times of the second fan');
+  await page.press('No limit', `${second} .lasts`);
+  await until(async () => (await sim.state()).fans[1].permanent, 'the speed without a limit');
+  await page.until(`document.querySelector('${second} .lasts .cur')?.textContent === 'No limit'`, 'the chosen time');
+  check('two fans have two times', await times(), [['manual', 1800, false], ['manual', null, true]]);
+  check('each card shows its own', [await lit('.ed'), await lit(second)], ['30 min', 'No limit']);
+  check('with its end', [/until \d/.test(await page.text('.ed .lasts')), /until/.test(await page.text(`${second} .lasts`))], [true, false]);
+  await page.until(`document.querySelector('${second} .dl').getAttribute('role') === 'slider'`, 'the second dial');
+  await page.run(`document.querySelector('${second} .dl').focus()`); await page.key('End');
+  await until(async () => (await sim.state()).fans[1].target === 100, 'the second dial at full speed');
+  check('turning the dial leaves both times alone', await times(), [['manual', 1800, false], ['manual', null, true]]);
+  await page.open(await page.run('location.href'));
+  await page.until(`document.querySelector('${second} .lasts .cur')`, 'the page loaded again');
+  check('a reload shows the same', [await lit('.ed'), await lit(second)], ['30 min', 'No limit']);
+  await page.press('Curve', `${second} .md`); await until(async () => (await sim.state()).fans[1].reason === 'curve', 'the second curve');
   await page.press('Curve', '.ed .md');
   await until(async () => (await sim.state()).fans[0].reason === 'curve', 'the curve again');
   check('the curve is used again', (await sim.state()).fans[0].until, null);

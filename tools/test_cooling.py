@@ -416,7 +416,7 @@ def test_one_core_belongs_to_the_processor() -> None:
 
 
 def test_manual_speed_ends() -> None:
-    print("a manual speed always ends")
+    print("a manual speed ends")
     bench = Bench()
     bench.turn(4)
     until = bench.controller.override(1, 65, 60)["until"]
@@ -443,6 +443,84 @@ def test_manual_speed_ends() -> None:
     bench.start()
     bench.turn(4)
     check("a restart ends it", (bench.fan()["override"], bench.fan()["reason"]), (False, "curve"))
+
+
+def test_manual_speed_per_fan() -> None:
+    print("every fan has its own time, or none")
+    bench = Bench(fan1(sensors=["cpro:temp1"]))
+    bench.turn(4)
+    call = bench.controller.override
+    call(1, 60, 1800)
+    call(2, 65, 14400)
+    check("no limit has no end", call(3, 70, permanent=True), {"until": None})
+    bench.turn()
+
+    def times():
+        return [(f["duty"], f["manual_seconds"], f["permanent"]) for f in (bench.fan(i) for i in (1, 2, 3))]
+    check("three fans, three times", times(), [(60, 1800, False), (65, 14400, False), (70, None, True)])
+    before = bench.fan(1)["until"]
+    call(1, 80, keep=True)
+    call(3, 100, keep=True)
+    bench.turn()
+    check("another speed leaves the times alone", times(),
+          [(80, 1800, False), (65, 14400, False), (100, None, True)])
+    check("and the end", bench.fan(1)["until"], before)
+    bench.turn(14500)
+    check("the timed ones have ended, each by itself",
+          [bench.fan(i)["reason"] for i in (1, 2, 3)], ["curve", "curve", "manual"])
+    try:
+        call(1, 50, keep=True)
+        check("a speed that has ended cannot be changed", False)
+    except control.Refusal:
+        check("a speed that has ended cannot be changed")
+    for how in ({}, {"seconds": 60, "permanent": True}, {"permanent": True, "keep": True}):
+        try:
+            call(1, 50, **how)
+            check(f"{how} is refused", False)
+        except ValueError:
+            check(f"{how} is refused")
+
+    call(1, 25, permanent=True)
+    call(2, 65, 14400)
+    bench.turn()
+    bench.controller._housekeeping()
+    bench.start()
+    bench.turn()
+    check("a restart keeps only what has no limit", [bench.fan(i)["permanent"] for i in (1, 2, 3)],
+          [True, False, True])
+    check("at the same speed", (bench.machine.duty(1), bench.machine.duty(3)), (25, 100))
+    bench.controller.clear_override(3)
+    bench.turn(4)
+    check("it can be ended", bench.fan(3)["reason"], "curve")
+    bench.machine.probe(1, 95)
+    bench.turn()
+    check("heat beats it", (bench.machine.duty(1), bench.fan()["reason"]), (100, "emergency"))
+    bench.machine.probe(1, 40)
+    bench.turn(6)
+    check("and ends it", (bench.fan()["override"], bench.fan()["permanent"]), (False, False))
+    bench.controller._housekeeping()
+    bench.start()
+    bench.turn()
+    check("for good", [bench.fan(i)["override"] for i in (1, 2, 3)], [False] * 3)
+
+    call = bench.controller.override
+    call(1, 100, permanent=True)
+    bench.turn()
+    bench.machine.probe(1, 95)
+    bench.turn()
+    bench.machine.probe(1, 40)
+    bench.turn(6)
+    check("full speed stays full speed: nothing cools better",
+          (bench.machine.duty(1), bench.fan()["permanent"]), (100, True))
+    bench.controller.update_config({"fans": [{"index": 1, "enabled": False}]}, None)
+    bench.turn()
+    check("a fan that is no longer controlled has none", bench.fan()["permanent"], False)
+    for damaged in ("{", "[]", '{"1": 500}', '{"1": NaN}', '{"x": 5}', '{"1": null}'):
+        with open(os.path.join(bench.folder, "manual.json"), "w", encoding="utf-8") as handle:
+            handle.write(damaged)
+        bench.start()
+        bench.turn()
+        check(f"a damaged file is ignored: {damaged}", bench.fan()["override"], False)
 
 
 def test_start_and_end() -> None:

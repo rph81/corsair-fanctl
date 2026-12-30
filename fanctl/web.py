@@ -15,7 +15,8 @@ address (https, a port of its own) and from this computer itself:
     GET  /healthz                 200 while the fans are being controlled
     PUT  /api/config              {"revision", ...what changes}
     POST /api/fan/N               some settings of one fan
-    POST /api/fan/N/override      {"duty", "seconds"} or {"clear": true}
+    POST /api/fan/N/override      {"duty"} with "seconds", "permanent": true or
+                                  "keep": true; or {"clear": true}
     POST /api/fan/N/identify      {"duty", "seconds"}; also /api/identify/N
     POST /api/alarms/test
     POST /api/unlock              {"key", "remember"}
@@ -251,7 +252,8 @@ class Handler(GuardedHandler):
                 ask("override.clear", fan=fan)
                 return {"ok": True}
             return dict(ask("override", fan=fan, duty=body.get("duty"),
-                            seconds=body.get("seconds")), ok=True)
+                            seconds=body.get("seconds"), permanent=body.get("permanent"),
+                            keep=body.get("keep")), ok=True)
         revision = body.pop("revision", None)
         changes = {"fans": [dict(body, index=fan)]}
         return self._settings(ask("config.set", changes=changes, revision=revision))
