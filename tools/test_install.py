@@ -9,6 +9,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -41,9 +42,20 @@ def get(path: str) -> str:
 
 
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A free port whose neighbour is free too: the encrypted address uses the next one.
+
+    The system hands out ports in a row, so two tests at the same time would meet. These
+    are even, by chance, and below the range from which the system takes its own.
+    """
+    while True:
+        port = random.randrange(20000, 32000, 2)
+        try:
+            with socket.socket() as one, socket.socket() as two:
+                one.bind(("127.0.0.1", port))
+                two.bind(("127.0.0.1", port + 1))
+            return port
+        except OSError:
+            continue
 
 
 class Server:
@@ -167,7 +179,7 @@ def test_install_and_update() -> None:
               get(computer.path("/etc/corsair-fanctl/web.json")), before)
         check("the version before is kept", computer.releases(), sorted([__version__, "2.0.9"]))
 
-        computer.version("2.1.0")
+        computer.version("99.0.0")
         put(computer.source + "/fanctl/core.py", "raise SystemExit('broken')\n")
         status, text = computer.run()
         check("a version that does not even start is refused", status, 1)
@@ -188,10 +200,10 @@ def test_install_and_update() -> None:
         shutil.copy(ROOT + "/fanctl/web.py", computer.source + "/fanctl/web.py")
         status, text = computer.run()
         check("a third version replaces the oldest", (status, computer.answer(),
-              computer.releases()), (0, "2.1.0", sorted([__version__, "2.1.0"])))
+              computer.releases()), (0, "99.0.0", sorted([__version__, "99.0.0"])))
         status, text = computer.run()
         check("the same version can be installed again", (status, computer.link("current"),
-              computer.link("previous")), (0, "releases/2.1.0-2", "releases/2.1.0"))
+              computer.link("previous")), (0, "releases/99.0.0-2", "releases/99.0.0"))
 
 
 def test_update_from_version_1() -> None:

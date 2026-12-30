@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 This project follows [semantic versioning](https://semver.org/).
 
+## [2.1.0]
+
+### Added
+- A manual speed can have **no limit**: it lasts until you press Curve, also across
+  restarts and updates. A sensor that is too hot still has priority.
+
+### Fixed
+- Each fan has its own time for a manual speed. Before, choosing one changed the
+  display on every card, and the choice was lost when the page was loaded again.
+
 ## [2.0.1]
 
 ### Fixed

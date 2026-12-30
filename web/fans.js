@@ -4,7 +4,7 @@ import { ago, bar, button, clock, curveEditor, degrees, dial, dialog, facts, h, 
 import { history } from './history.js';
 import { app, command, connected, edit, fanSettings, nameOf, put, saveFan, sensorOf, state } from './core.js';
 
-const LASTS = [[1800, '30 min'], [3600, '1 h'], [14400, '4 h']];
+const LASTS = [[1800, '30 min'], [3600, '1 h'], [14400, '4 h'], [0, 'No limit']];
 const MODES = { curve: 'Curve', fixed: 'Fixed speed', off: 'Off' };
 const MIXES = [['max', 'Hottest'], ['avg', 'Average'], ['min', 'Coolest']];
 
@@ -63,17 +63,13 @@ export function overview() {
   } };
 }
 
-let lasts = 3600;                              // how long a manual speed is to last
-
 function fanCard(index) {
-  let timer = null, held = 0, label = '', footer = '', body = '', chips = '', asked = null;
-  const now = () => Date.now() / 1000;
-  const manual = (duty, seconds) => command(`/api/fan/${index}/override`, { duty: Math.round(duty), seconds: Math.round(seconds) });
-  const left = () => Math.min(14400, Math.max(60, (find(index)?.until || now() + lasts) - now()));
+  let timer = null, held = 0, label = '', footer = '', body = '', chips = '', asked = null, lasts = 3600;   // the time chosen last for this fan
+  const manual = (duty, time) => command(`/api/fan/${index}/override`, { duty: Math.round(duty), ...time });
   const d = dial({ size: 150, label: 'Fan power in per cent', onturn(value, done) {
-    // Sent while turning, but not for every pixel. The time that is left stays.
+    // Sent while turning, but not for every pixel. The end stays what it is.
     held = Date.now(); clearTimeout(timer);
-    const send = () => { if (find(index)?.override) manual(value, left()); };
+    const send = () => { if (find(index)?.override) manual(value, { keep: true }); };
     if (done) send(); else timer = setTimeout(send, 250);
   } });
   const mode = h('div', { class: 'md' }), after = h('div', { class: 'chs lasts' }), note = h('small', { class: 'why' });
@@ -96,7 +92,7 @@ function fanCard(index) {
   function pick(next) {
     const f = find(index);
     // From the present speed, so that the fan never lurches.
-    if (next === 'manual') manual(f.duty, lasts); else command(`/api/fan/${index}/override`, { clear: true });
+    if (next === 'manual') manual(f.duty, { seconds: lasts }); else command(`/api/fan/${index}/override`, { clear: true });
     asked = { next, until: Date.now() + 4000 };
   }
 
@@ -113,10 +109,15 @@ function fanCard(index) {
       choice.node.lastChild.disabled = !f.connected || !cfg.enabled;
     }
     if (!asked || Date.now() > asked.until) mode.choice.set(byHand ? 'manual' : 'auto');
-    const wantAfter = byHand ? `${lasts} ${clock(new Date(f.until * 1000))}` : '';
+    const chosen = f.permanent ? 0 : f.manual_seconds, end = f.until ? clock(new Date(f.until * 1000)) : '';
+    const wantAfter = byHand ? `${chosen} ${end}` : '';
     if (wantAfter !== footer) {
       footer = wantAfter;
-      after.replaceChildren(...(byHand ? [h('small', null, `Turn the dial. ${MODES[cfg.mode]} again after`), ...LASTS.map(([seconds, word]) => button(word, () => { lasts = seconds; manual(find(index).duty, seconds); }, { class: seconds === lasts ? 'cur' : '' })), h('small', { class: 'at' }, `at ${clock(new Date(f.until * 1000))}`)] : []));
+      const choice = ([seconds, word]) => button(word, () => {
+        if (seconds) lasts = seconds;            // "No limit" is never the start of the next manual speed
+        manual(find(index).duty, seconds ? { seconds } : { permanent: true });
+      }, { class: seconds === chosen ? 'cur' : '', 'aria-pressed': String(seconds === chosen), title: seconds ? '' : `Until you press ${MODES[cfg.mode]}` });
+      after.replaceChildren(...(byHand ? [h('small', null, 'Turn the dial. Manual for'), ...LASTS.map(choice), end ? h('small', { class: 'at' }, `until ${end}`) : null].filter(Boolean) : []));
     }
     put(note, what[3] || (f.two_wire && !byHand ? 'This fan has no speed wire. Its temperature is watched instead.' : ''));
     note.classList.toggle('cb', what[0] === 'cb');

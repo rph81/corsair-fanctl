@@ -146,8 +146,11 @@ class Operations:
         return {"config": config, "revision": self._controller.revision}
 
     def _override(self, request: dict) -> dict:
-        return self._controller.override(_fan(request), _number(request, "duty"),
-                                         _number(request, "seconds"))
+        # Said in so many words: a forgotten time never means "without a time limit".
+        seconds = _number(request, "seconds") if request.get("seconds") is not None else None
+        return self._controller.override(_fan(request), _number(request, "duty"), seconds,
+                                         permanent=request.get("permanent") is True,
+                                         keep=request.get("keep") is True)
 
     def _override_clear(self, request: dict) -> dict:
         self._controller.clear_override(_fan(request))

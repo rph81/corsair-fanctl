@@ -88,7 +88,7 @@ there to see whether e-mail arrives.
 
 | | |
 |---|---|
-| **Main page** | everything at a glance. Each fan has a card: drag the points of its curve, or select one and use the arrow keys. **Manual** lets you turn the dial for 30 minutes, 1 or 4 hours; then the curve is used again. Below are the drives (press one for model, serial number, slot, limit, hours and state), the other temperatures, and the history from 15 minutes to 7 days. Point at a graph to read all values, drag across it to enlarge a part, press a name to hide its line. |
+| **Main page** | everything at a glance. Each fan has a card: drag the points of its curve, or select one and use the arrow keys. **Manual** lets you turn the dial for 30 minutes, 1 or 4 hours, or without a limit; each fan has its own time. Below are the drives (press one for model, serial number, slot, limit, hours and state), the other temperatures, and the history from 15 minutes to 7 days. Point at a graph to read all values, drag across it to enlarge a part, press a name to hide its line. |
 | **Settings** | limits and alerts, black or white, colours, access, 2-wire fans, the safe speed, outputs without a fan, and a name for each sensor |
 
 On a large monitor everything is enlarged and fits side by side. On a phone the
@@ -197,8 +197,12 @@ a safe speed whenever it ends.
 
 ### Manual speed
 
-A speed set by hand always has an end, at most four hours later. It does not
-survive a restart, and it gives way as soon as something gets too hot.
+Each fan has its own time: 30 minutes, 1 or 4 hours, or **No limit**.
+
+- **With a time**, the curve is used again when it is over, and after a restart.
+- **No limit** lasts until you press **Curve**, also across restarts and updates.
+- **Too hot**: the fan runs at full speed, and a manual speed below 100 % ends for
+  good, because it was not enough. The fan then follows its curve.
 
 ## Alarms
 
@@ -217,7 +221,7 @@ the first three minutes after a start.
 
 `GET /api/state` needs no key. All fields of version 1 have kept their names and
 meanings. New are, among others, `alarms`, `limits` and, for each fan,
-`connected`, `stopped`, `two_wire`, `missing` and `until`.
+`connected`, `stopped`, `two_wire`, `missing`, `until` and `permanent`.
 
 ```yaml
 rest:
@@ -543,7 +547,7 @@ it: `openssl x509 -in /var/lib/corsair-fanctl-web/certificate.pem -out fan.pem`.
 | `GET` | `/healthz` | is the control loop at work? |
 | `PUT` | `/api/config` | change what is named, leave the rest; needs the `revision` |
 | `POST` | `/api/fan/<1-6>` | change settings of one fan |
-| `POST` | `/api/fan/<1-6>/override` | manual speed: `{"duty": 60, "seconds": 1800}`, up to 14400; `{"clear": true}` |
+| `POST` | `/api/fan/<1-6>/override` | manual speed: `{"duty": 60, "seconds": 1800}`, up to 14400; `"permanent": true` instead of a time for no limit, `"keep": true` to change only the speed; `{"clear": true}` ends it |
 | `POST` | `/api/fan/<1-6>/identify` | fan test: `{"duty": 100, "seconds": 5}` |
 | `POST` | `/api/alarms/test` | send a test message |
 | `POST` | `/api/unlock`, `/api/lock` | session of a browser |
